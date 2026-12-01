@@ -5,10 +5,12 @@ Covers: run time calculation, weekend skipping, session detection,
 and EOD summary formatting.
 """
 
+import asyncio
+import logging
 import os
 import sys
-from datetime import datetime, timezone
-from unittest.mock import MagicMock, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -17,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from scheduler.daily_runner import (
     SCHEDULE,
     DailyScheduler,
+    run_batch,
     send_eod_summary,
 )
 
@@ -177,42 +180,107 @@ class TestSecondsUntilNextRun:
 
 
 class TestEodSummary:
-    def test_sends_formatted_message(self):
-        """send_eod_summary calls tg._send with the expected structure."""
+    """The account value and the percentage base come from the newest IBKR
+    account snapshot — never from a configured or hardcoded balance."""
+
+    _BATCH = {
+        "results": [
+            {
+                "ticker": "AAPL",
+                "combined_signal": "STRONG BUY",
+                "confidence": 0.72,
+                "execution": {"trade_id": 1},
+                "account_balance": 10000,
+            },
+            {
+                "ticker": "MSFT",
+                "combined_signal": "HOLD",
+                "confidence": 0.25,
+                "execution": {},
+                "account_balance": 10000,
+            },
+            None,
+        ],
+        "success_count": 2,
+        "fail_count": 1,
+        "elapsed_s": 120.0,
+    }
+
+    @pytest.fixture
+    def db(self, tmp_path):
+        """Throwaway DB with one open position: +$1,000 unrealized."""
+        from storage.database import Database
+        db = Database(str(tmp_path / "eod.db"))
+        db.set_portfolio_position(
+            ticker="AAPL", shares=100, avg_price=100.0, current_value=11_000.0,
+        )
+        return db
+
+    def _send(self, db):
         tg = MagicMock()
-        batch = {
-            "results": [
-                {
-                    "ticker": "AAPL",
-                    "combined_signal": "STRONG BUY",
-                    "confidence": 0.72,
-                    "execution": {"trade_id": 1},
-                    "account_balance": 10000,
-                },
-                {
-                    "ticker": "MSFT",
-                    "combined_signal": "HOLD",
-                    "confidence": 0.25,
-                    "execution": {},
-                    "account_balance": 10000,
-                },
-                None,
-            ],
-            "success_count": 2,
-            "fail_count": 1,
-            "elapsed_s": 120.0,
-        }
-
-        # Mock AlpacaTrader import to fail → falls back to batch data
-        with patch.dict("sys.modules", {"execution.alpaca_trader": None}):
-            send_eod_summary(tg, batch, ["AAPL", "MSFT", "NVDA"])
-
+        with patch("storage.database.Database", return_value=db):
+            send_eod_summary(tg, self._BATCH, ["AAPL", "MSFT", "NVDA"])
         tg._send.assert_called_once()
-        msg = tg._send.call_args[0][0]
+        return tg._send.call_args[0][0]
+
+    @staticmethod
+    def _portfolio_line(msg):
+        return next(line for line in msg.splitlines() if "Portfolio" in line)
+
+    def test_sends_formatted_message(self, db):
+        """send_eod_summary calls tg._send with the expected structure."""
+        db.record_account_snapshot(
+            net_liquidation=200_000.0, prev_day_equity=100_000.0, kind="eod",
+        )
+        msg = self._send(db)
         assert "EOD Summary" in msg
         assert "Portfolio" in msg
         assert "Trades today" in msg
         assert "AAPL STRONG BUY" in msg
+
+    def test_with_snapshot_uses_netliq_and_prev_day_equity(self, db):
+        """Portfolio = NetLiquidation; daily % against the previous close."""
+        db.record_account_snapshot(
+            net_liquidation=200_000.0, prev_day_equity=100_000.0, kind="eod",
+        )
+        line = self._portfolio_line(self._send(db))
+        assert "$200,000" in line
+        assert "+$1,000 today" in line
+        assert "+1.00%" in line                 # 1,000 / 100,000
+        assert "snapshot from" not in line      # fresh snapshot, no stale tag
+
+    def test_with_snapshot_without_prev_day_equity_uses_netliq_as_base(self, db):
+        db.record_account_snapshot(net_liquidation=200_000.0, kind="eod")
+        line = self._portfolio_line(self._send(db))
+        assert "$200,000" in line
+        assert "+0.50%" in line                 # 1,000 / 200,000
+
+    def test_newest_ibkr_snapshot_wins_over_other_sources(self, db):
+        db.record_account_snapshot(
+            net_liquidation=200_000.0, prev_day_equity=100_000.0, kind="eod",
+            ts=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        )
+        db.record_account_snapshot(net_liquidation=5.0, source="manual")
+        assert "$200,000" in self._portfolio_line(self._send(db))
+
+    def test_old_snapshot_is_labelled_with_its_date(self, db):
+        db.record_account_snapshot(
+            net_liquidation=200_000.0, prev_day_equity=100_000.0, kind="eod",
+            ts="2026-10-09T22:45:00+00:00",
+        )
+        line = self._portfolio_line(self._send(db))
+        assert "$200,000" in line
+        assert "snapshot from 2026-10-09T22:45" in line
+
+    def test_without_snapshot_no_percentage_but_a_hint(self, db):
+        """No snapshot → no invented base: the line says so, without a %."""
+        msg = self._send(db)
+        line = self._portfolio_line(msg)
+        assert "no IBKR account snapshot" in line
+        assert "+$1,000 today" in line
+        assert "%" not in line.replace("no % without a base", "")
+        assert "98,412" not in msg
+        assert "Trades today" in msg            # rest of the summary intact
 
     def test_no_crash_without_telegram(self):
         """send_eod_summary(None, ...) does nothing."""
@@ -503,3 +571,256 @@ class TestAccountSnapshot:
         with patch("storage.database.Database", side_effect=RuntimeError("db down")), \
              patch.object(DailyScheduler, "_update_drawdown_peak"):
             assert scheduler._fetch_session_account_balance("US_OPEN") == 271095.71
+
+
+# ── Session balance when the broker fails (no hardcoded fallback) ──────
+
+
+def _snapshot_db(tmp_path, *, age_hours=None, value=265_000.0, source="ibkr"):
+    """Throwaway DB, optionally holding one account snapshot of that age."""
+    from storage.database import Database
+    db = Database(str(tmp_path / "balance.db"))
+    if age_hours is not None:
+        ts = datetime.now(timezone.utc) - timedelta(hours=age_hours)
+        db.record_account_snapshot(
+            net_liquidation=value, total_cash=value, source=source,
+            kind="pm", ts=ts.isoformat(),
+        )
+    return db
+
+
+class TestSessionBalanceFallback:
+    """On 2026-10-12 a broker error sized eleven risk calculations on a
+    literal $98,412 while the account stood near $270k. A failed query now
+    falls back to the newest IBKR snapshot (< 24 h) or to nothing at all."""
+
+    @pytest.fixture
+    def sched(self):
+        s = DailyScheduler(full_watchlist=["AAPL", "MSFT"])
+        s._tg = MagicMock()
+        return s
+
+    @staticmethod
+    def _failing_trader(exc=None, account=None):
+        trader = MagicMock()
+        if exc is not None:
+            trader.get_account.side_effect = exc
+        else:
+            trader.get_account.return_value = account
+        return trader
+
+    def _fetch(self, sched, db, run_name="US_OPEN"):
+        with patch("storage.database.Database", return_value=db), \
+             patch.object(DailyScheduler, "_update_drawdown_peak") as peak:
+            value = sched._fetch_session_account_balance(run_name)
+        return value, peak
+
+    def test_broker_ok_uses_live_value_not_the_snapshot(self, sched, tmp_path):
+        db = _snapshot_db(tmp_path, age_hours=1, value=1.0)
+        sched._position_manager_trader = self._failing_trader(
+            account={"portfolio_value": 271_095.71, "cash": 243_314.33})
+        value, peak = self._fetch(sched, db)
+        assert value == 271_095.71
+        peak.assert_called_once_with(271_095.71)
+        sched._tg._send.assert_not_called()
+
+    def test_broker_error_with_fresh_snapshot(self, sched, tmp_path, caplog):
+        db = _snapshot_db(tmp_path, age_hours=3)
+        sched._position_manager_trader = self._failing_trader(
+            exc=ConnectionError("socket disconnect"))
+        with caplog.at_level(logging.WARNING, logger="scheduler.daily_runner"):
+            value, peak = self._fetch(sched, db)
+        assert value == 265_000.0
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("3.0 h old" in r.getMessage()
+                   and "socket disconnect" in r.getMessage() for r in warnings)
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        peak.assert_not_called()               # a snapshot is not a live mark
+        sched._tg._send.assert_not_called()    # degraded, but not an alarm
+        with db._connect() as conn:            # and it writes no new snapshot
+            assert conn.execute(
+                "SELECT COUNT(*) FROM account_snapshots").fetchone()[0] == 1
+
+    def test_zero_netliquidation_with_fresh_snapshot(self, sched, tmp_path):
+        db = _snapshot_db(tmp_path, age_hours=0.1)
+        sched._position_manager_trader = self._failing_trader(
+            account={"portfolio_value": 0.0})
+        assert self._fetch(sched, db)[0] == 265_000.0
+
+    def test_no_trader_with_fresh_snapshot(self, sched, tmp_path):
+        db = _snapshot_db(tmp_path, age_hours=23.5)
+        sched._position_manager_trader = None
+        assert self._fetch(sched, db)[0] == 265_000.0
+
+    def test_broker_error_with_old_snapshot(self, sched, tmp_path, caplog):
+        db = _snapshot_db(tmp_path, age_hours=30)
+        sched._position_manager_trader = self._failing_trader(
+            exc=ConnectionError("socket disconnect"))
+        with caplog.at_level(logging.WARNING, logger="scheduler.daily_runner"):
+            value, _ = self._fetch(sched, db)
+        assert value is None
+        errors = [r.getMessage() for r in caplog.records
+                  if r.levelno == logging.ERROR]
+        assert any("30.0 h old" in m and "WITHOUT new BUYs" in m for m in errors)
+        alarm = sched._tg._send.call_args[0][0]
+        assert "US_OPEN" in alarm and "30.0 h old" in alarm
+
+    def test_broker_error_without_snapshot_alarms(self, sched, tmp_path, caplog):
+        db = _snapshot_db(tmp_path)
+        sched._position_manager_trader = self._failing_trader(
+            exc=ConnectionError("socket disconnect"))
+        with caplog.at_level(logging.WARNING, logger="scheduler.daily_runner"):
+            value, _ = self._fetch(sched, db, run_name="XETRA_OPEN")
+        assert value is None
+        errors = [r.getMessage() for r in caplog.records
+                  if r.levelno == logging.ERROR]
+        assert any("XETRA_OPEN" in m and "socket disconnect" in m for m in errors)
+        sched._tg._send.assert_called_once()
+        alarm = sched._tg._send.call_args[0][0]
+        assert "XETRA_OPEN" in alarm                    # session name
+        assert "socket disconnect" in alarm             # reason: broker
+        assert "no account_snapshots row" in alarm      # reason: snapshot
+        assert "No new BUYs" in alarm
+
+    def test_snapshot_from_another_source_is_not_trusted(self, sched, tmp_path):
+        db = _snapshot_db(tmp_path, age_hours=1, source="manual")
+        sched._position_manager_trader = None
+        assert self._fetch(sched, db)[0] is None
+
+    def test_snapshot_lookup_failure_means_no_balance(self, sched):
+        sched._position_manager_trader = None
+        with patch("storage.database.Database", side_effect=RuntimeError("db down")):
+            assert sched._fetch_session_account_balance("US_OPEN") is None
+        assert "db down" in sched._tg._send.call_args[0][0]
+
+    def test_alarm_failure_does_not_break_the_session(self, sched, tmp_path):
+        sched._tg._send.side_effect = RuntimeError("telegram down")
+        sched._position_manager_trader = None
+        assert self._fetch(sched, _snapshot_db(tmp_path))[0] is None
+
+    def test_no_configured_or_hardcoded_balance_is_left(self):
+        import inspect
+
+        import yaml
+
+        import scheduler.daily_runner as runner
+        assert not hasattr(runner, "_configured_account_balance")
+        source = inspect.getsource(runner)
+        assert "98_412" not in source and "98412" not in source
+        cfg_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)), "config", "watchlist.yaml")
+        with open(cfg_path) as fh:
+            cfg = yaml.safe_load(fh)
+        assert "balance" not in (cfg.get("account") or {})
+        assert "balance" not in (cfg.get("trading") or {})
+
+
+class TestSessionWithoutBalanceBuysNothing:
+    """No trustworthy balance → the batch runs with the BUY block armed and
+    a zero balance, so nothing is opened and nothing is sized."""
+
+    _RUN = {"name": "US_OPEN", "hour": 14, "minute": 30, "tickers": None,
+            "workers": 3, "eod": False, "session_type": "execution"}
+
+    def _execute(self, db, trader):
+        sched = DailyScheduler(full_watchlist=["AAPL", "MSFT"])
+        sched._tg = MagicMock()
+        sched._position_manager_trader = trader
+        captured = {}
+
+        async def fake_run_batch(tickers, **kwargs):
+            captured.update(kwargs)
+            return {"results": [], "success_count": 0, "fail_count": 0,
+                    "elapsed_s": 0.0}
+
+        with patch("scheduler.daily_runner.run_batch", side_effect=fake_run_batch), \
+             patch("scheduler.daily_runner._is_execution_allowed", return_value=(True, "")), \
+             patch.object(DailyScheduler, "_load_us_tickers", return_value=["AAPL"]), \
+             patch.object(DailyScheduler, "_load_scanner_candidate_tickers", return_value=set()), \
+             patch.object(DailyScheduler, "_claim_session_slot", return_value=True), \
+             patch.object(DailyScheduler, "_session_allowed_today", return_value=(True, None)), \
+             patch.object(DailyScheduler, "_apply_bar_freshness_gate",
+                          side_effect=lambda run_name, session_type, tickers: tickers), \
+             patch.object(DailyScheduler, "_fetch_macro_context", return_value=""), \
+             patch.object(DailyScheduler, "_update_drawdown_peak"), \
+             patch("storage.database.Database", return_value=db):
+            sched._execute_run(dict(self._RUN))
+        return captured, sched
+
+    @staticmethod
+    def _broken_trader():
+        trader = MagicMock()
+        trader.ensure_connected.return_value = False
+        trader.get_account.side_effect = ConnectionError("socket disconnect")
+        return trader
+
+    def test_without_snapshot_session_blocks_buys_and_alarms(self, tmp_path):
+        captured, sched = self._execute(_snapshot_db(tmp_path), self._broken_trader())
+        assert "no new BUYs" in captured["block_new_buys"]
+        assert captured["account_balance"] == 0.0
+        assert captured["execute"] is True      # exits are not switched off
+        alarms = [c.args[0] for c in sched._tg._send.call_args_list]
+        assert any("US_OPEN: account balance unavailable" in a for a in alarms)
+
+    def test_with_fresh_snapshot_session_trades_on_it(self, tmp_path):
+        captured, _ = self._execute(
+            _snapshot_db(tmp_path, age_hours=2), self._broken_trader())
+        assert captured["block_new_buys"] is None
+        assert captured["account_balance"] == 265_000.0
+
+    def test_broker_ok_session_trades_on_live_value(self, tmp_path):
+        trader = MagicMock()
+        trader.get_account.return_value = {"portfolio_value": 271_095.71}
+        captured, _ = self._execute(_snapshot_db(tmp_path), trader)
+        assert captured["block_new_buys"] is None
+        assert captured["account_balance"] == 271_095.71
+
+    def _run_batch(self, **kwargs):
+        coordinator = MagicMock()
+        coordinator.analyse_ticker_async = AsyncMock(return_value={
+            "ticker": "AAPL", "combined_signal": "HOLD", "confidence": 0.1,
+        })
+        with patch("scheduler.daily_runner.Coordinator", return_value=coordinator):
+            asyncio.run(run_batch(["AAPL"], execute=True, **kwargs))
+        return coordinator
+
+    def test_run_batch_arms_the_buy_block(self):
+        coordinator = self._run_batch(account_balance=0.0, block_new_buys="no balance")
+        pm = coordinator._portfolio_manager
+        pm.block_new_buys.assert_called_once_with("no balance")
+        pm.set_account_balance.assert_not_called()
+        assert coordinator.analyse_ticker_async.call_args.kwargs["execute"] is True
+
+    def test_run_batch_without_block_sets_the_balance(self):
+        coordinator = self._run_batch(account_balance=271_095.71)
+        pm = coordinator._portfolio_manager
+        pm.block_new_buys.assert_not_called()
+        pm.set_account_balance.assert_called_once_with(271_095.71)
+
+    def test_run_batch_fails_closed_when_block_cannot_be_armed(self):
+        coordinator = MagicMock()
+        coordinator.analyse_ticker_async = AsyncMock(return_value=None)
+        coordinator._portfolio_manager.block_new_buys.side_effect = RuntimeError("boom")
+        with patch("scheduler.daily_runner.Coordinator", return_value=coordinator):
+            asyncio.run(run_batch(["AAPL"], execute=True, account_balance=0.0,
+                                  block_new_buys="no balance"))
+        assert coordinator.analyse_ticker_async.call_args.kwargs["execute"] is False
+
+    def test_portfolio_manager_refuses_every_buy_once_blocked(self, tmp_path):
+        from execution.portfolio_manager import PortfolioManager
+        db_path = str(tmp_path / "pm.db")
+        pm = PortfolioManager(account_balance=100_000.0, db_path=db_path)
+        with patch("execution.portfolio_manager._fetch_sector", return_value="Tech"):
+            assert pm.can_add_position("AAPL", "momentum", 5_000.0)[0] is True
+            pm.block_new_buys("account balance unavailable")
+            allowed, reason = pm.can_add_position("AAPL", "momentum", 5_000.0)
+        assert allowed is False
+        assert reason == "account balance unavailable"
+        import sqlite3
+        conn = sqlite3.connect(db_path)
+        row = conn.execute(
+            "SELECT ticker FROM portfolio_violations "
+            "WHERE violation_type='balance_unavailable'"
+        ).fetchone()
+        conn.close()
+        assert row == ("AAPL",)

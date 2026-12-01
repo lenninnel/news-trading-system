@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-01 — No hardcoded account balance (fix/no-hardcoded-balance)
+
+- **Incident 2026-10-12**: a failed IBKR balance query made `DailyScheduler._fetch_session_account_balance` fall back to `_configured_account_balance()`, which read a config key that never existed (`trading.balance`; the file had `account.balance`) and therefore always returned the literal 98,412 — eleven risk calculations were sized on it while the account stood near $270k. The EOD summary used the same literal as portfolio base every day.
+- **Session balance (`scheduler/daily_runner.py`)**: broker error / zero NetLiquidation / no trader → newest `account_snapshots` row with `source='ibkr'` younger than 24 h (WARNING with its age). No such row → the method returns `None`, logs an ERROR and sends a Telegram alarm with session name and reason; the session runs with `run_batch(block_new_buys=…, account_balance=0)`.
+- **No new BUYs without a balance**: `PortfolioManager.block_new_buys()` (gate 0a in `can_add_position`, violation type `balance_unavailable`) and an explicit RiskAgent skip for `account_balance <= 0` ("Account balance unavailable — position not sized"). PositionManager stops / TPs are untouched. Signal-driven SELLs are sized from the same balance and are therefore not executed in such a session either.
+- **EOD summary**: portfolio = NetLiquidation of the newest IBKR snapshot, daily % against `prev_day_equity` (else NetLiquidation); a snapshot older than 24 h is labelled with its date; without a snapshot the line carries no percentage and says so.
+- **Removed**: `_configured_account_balance()`, `account.balance` in `config/watchlist.yaml` (no reader), the `account:` examples in `README.md` / `docs/USER_MANUAL.md`. `Database.get_latest_account_snapshot()` takes an optional `source`.
+
 ### 2026-09-23 — Portfolio view shows the truth (dev)
 
 - **Root cause of the stale `get_portfolio` / `/api/portfolio`** (identical on 09-19 and 09-23): `IBKRTrader.get_portfolio()` overwrote `portfolio_positions.current_value` with shares × avg_price at every session start and PositionManager cycle (IBKR's position list has no price), wiping the PositionManager's live mark; outside RTH nothing re-marked. "Total value" was positions only, "cash" was NetLiq − cost basis, "Daily P&L" was today's realised SELL P&L.

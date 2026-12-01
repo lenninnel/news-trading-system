@@ -270,12 +270,12 @@ schedule:
   weekdays_only: true   # Set to false to run on weekends too
 ```
 
-### Adjusting your paper-trading balance
+### Account balance
 
-```yaml
-account:
-  balance: 10000.0   # Change to your paper-trading amount in USD
-```
+There is no balance setting. The daemon sizes every session on the broker's
+NetLiquidation; if the broker cannot be reached it uses the newest IBKR account
+snapshot (younger than 24 h), and without one the session opens no new
+positions and sends a Telegram alarm. Manual runs take `--balance`.
 
 ---
 
