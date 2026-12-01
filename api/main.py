@@ -523,6 +523,33 @@ _MAX_DEPLOYED_PCT = 0.60
 _MAX_SECTOR_PCT   = 0.40
 
 
+def _account_balance() -> tuple[float | None, str | None, str | None]:
+    """Account value for the percentage figures: ``(value, source, as_of)``.
+
+    1. NetLiquidation of the newest ``account_snapshots`` row the broker
+       wrote (``source='ibkr'``).
+    2. The newest ``risk_calculations.account_balance`` above zero — a
+       session without a trustworthy balance logs 0 there.
+    3. ``(None, None, None)``. There is no default: a made-up balance
+       turns every percentage below into a made-up percentage.
+    """
+    snap = _query_one(
+        "SELECT * FROM account_snapshots "
+        "WHERE source = 'ibkr' AND net_liquidation > 0 "
+        "ORDER BY ts DESC, id DESC LIMIT 1"
+    )
+    if snap:
+        return float(snap["net_liquidation"]), "ibkr:NetLiquidation", snap.get("ts")
+    row = _query_one(
+        "SELECT * FROM risk_calculations "
+        "WHERE account_balance > 0 ORDER BY id DESC LIMIT 1"
+    )
+    if row:
+        return (float(row["account_balance"]),
+                "risk_calculations.account_balance", row.get("created_at"))
+    return None, None, None
+
+
 @app.get("/api/state")
 def state() -> dict:
     """Consolidated current-state view for dashboard monitoring.
@@ -530,11 +557,14 @@ def state() -> dict:
     Joins live positions with metadata (strategy/sector) and the most-recent
     BUY row (for SL/TP), aggregates by sector and strategy, and reports
     deployment vs MAX_DEPLOYED_PCT.
+
+    ``account_balance`` comes from :func:`_account_balance`
+    (``account_balance_source`` / ``account_balance_as_of`` say where from
+    and how old). When no source has a value it is ``null``, and so are
+    the figures that need it: ``deployment.pct``, ``sectors[].pct`` and
+    the drawdown's ``current`` / ``drawdown_pct``.
     """
-    account_row = _query_one(
-        "SELECT account_balance FROM risk_calculations ORDER BY id DESC LIMIT 1"
-    )
-    account_balance = (account_row or {}).get("account_balance") or 10_000.0
+    account_balance, balance_source, balance_as_of = _account_balance()
 
     rows = _query(
         """
@@ -598,7 +628,7 @@ def state() -> dict:
             "sector":    k,
             "count":     v["count"],
             "value":     round(v["value"], 2),
-            "pct":       round((v["value"] / account_balance * 100) if account_balance else 0, 2),
+            "pct":       round(v["value"] / account_balance * 100, 2) if account_balance else None,
             "max_count": _MAX_PER_SECTOR,
             "max_pct":   round(_MAX_SECTOR_PCT * 100, 2),
         }
@@ -615,21 +645,21 @@ def state() -> dict:
     ]
 
     deployed_value = sum(p["market_value"] for p in positions)
-    deployment_pct = (deployed_value / account_balance * 100) if account_balance else 0.0
+    deployment_pct = (deployed_value / account_balance * 100) if account_balance else None
 
     # Drawdown halt feature (commit 55d0086) tracks the all-time peak in
     # portfolio_peak (single-row halt state) and logs transitions to
     # drawdown_events. The old placeholder table `drawdown_state` was
-    # never created, so this used to always return null. Use the live
-    # account_balance (latest risk_calculations row, fed from IBKR
-    # NetLiquidation) as the "current" so drawdown_pct stays fresh between
-    # halt events. Keep the legacy keys (peak/current/drawdown_pct/
+    # never created, so this used to always return null. Use the
+    # account_balance (newest IBKR snapshot, see _account_balance) as the
+    # "current" so drawdown_pct stays fresh between halt events; without
+    # a balance both stay null. Keep the legacy keys (peak/current/drawdown_pct/
     # halt_triggered) plus halt-context fields for the dashboard tile.
     drawdown: dict | None = None
     peak_row = _query_one("SELECT * FROM portfolio_peak WHERE id = 1")
     if peak_row:
         peak_val = peak_row.get("peak_value") or 0.0
-        current = account_balance if peak_val > 0 else None
+        current = account_balance if (peak_val > 0 and account_balance) else None
         dd_pct = (
             (peak_val - current) / peak_val
             if peak_val > 0 and current is not None
@@ -650,10 +680,12 @@ def state() -> dict:
     updated_at = (updated_row or {}).get("u")
 
     return {
-        "account_balance": round(account_balance, 2),
+        "account_balance": round(account_balance, 2) if account_balance else None,
+        "account_balance_source": balance_source,
+        "account_balance_as_of":  balance_as_of,
         "deployment": {
             "value":   round(deployed_value, 2),
-            "pct":     round(deployment_pct, 2),
+            "pct":     round(deployment_pct, 2) if deployment_pct is not None else None,
             "max_pct": round(_MAX_DEPLOYED_PCT * 100, 2),
         },
         "position_count": len(positions),
