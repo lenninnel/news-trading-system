@@ -146,6 +146,19 @@ class TestSafetyGates:
         result = run(agent, current_price=999_999.0, account_balance=100.0)
         assert result["skipped"] is True
 
+    def test_zero_account_balance_skips_with_explicit_reason(self):
+        """The scheduler passes 0 when it has no trustworthy balance:
+        nothing is sized, for BUY and SELL alike, and the row says why."""
+        for signal in ("STRONG BUY", "STRONG SELL"):
+            agent = make_agent()
+            result = run(agent, signal=signal, account_balance=0.0)
+            assert result["skipped"] is True
+            assert result["shares"] == 0
+            assert "balance unavailable" in result["skip_reason"]
+            logged = agent._db.log_risk_calculation.call_args.kwargs
+            assert logged["account_balance"] == 0.0
+            assert "balance unavailable" in logged["skip_reason"]
+
     def test_skipped_result_has_zero_position(self):
         agent = make_agent()
         result = run(agent, signal="HOLD")

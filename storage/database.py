@@ -1334,11 +1334,16 @@ class Database:
             )
             return cur.lastrowid
 
-    def get_latest_account_snapshot(self) -> "dict | None":
+    def get_latest_account_snapshot(self, source: "str | None" = None) -> "dict | None":
+        """Newest snapshot row; ``source`` (e.g. 'ibkr') restricts it to
+        rows the named source wrote."""
+        sql = "SELECT * FROM account_snapshots"
+        params: tuple = ()
+        if source is not None:
+            sql += " WHERE source = ?"
+            params = (source,)
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM account_snapshots ORDER BY ts DESC, id DESC LIMIT 1"
-            ).fetchone()
+            row = conn.execute(sql + " ORDER BY ts DESC, id DESC LIMIT 1", params).fetchone()
             return dict(row) if row else None
 
     @_retry_on_locked
