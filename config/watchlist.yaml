@@ -42,10 +42,6 @@ watchlist:
   - PFE
   - TSLA
 
-# ── Account ───────────────────────────────────────────────────────────────────
-account:
-  balance: 98412.0          # USD — actual IBKR paper account balance
-
 # ── Execution ─────────────────────────────────────────────────────────────────
 execution:
   enabled: true             # true → paper-trade when signal is strong enough

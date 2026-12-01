@@ -224,9 +224,6 @@ watchlist:
   - MSFT
   - GOOGL
 
-account:
-  balance: 10000.0         # Paper-trading account size (USD)
-
 execution:
   enabled: true            # false = analysis only, no trade logs
 

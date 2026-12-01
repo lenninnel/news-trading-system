@@ -300,6 +300,11 @@ class RiskAgent(BaseAgent):
                 f"with low confidence ({confidence:.0f}%)"
             )
 
+        # No balance, no sizing: the scheduler passes 0 when neither the
+        # broker nor a fresh IBKR snapshot gave it an account value.
+        if not skip_reason and account_balance <= 0:
+            skip_reason = "Account balance unavailable — position not sized"
+
         if skip_reason:
             # Pass the earnings context THROUGH to the persisted row.  Until
             # 2026-09-23 the skip path called _no_position() without it, so

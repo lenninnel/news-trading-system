@@ -157,6 +157,7 @@ class PortfolioManager:
         # proper Database instance bound to the same path.
         self._paper_trader = PaperTrader(Database(db_path))
         self._db           = Database(db_path)
+        self._buy_block_reason: str | None = None
         self._init_meta_schema()
 
     def set_account_balance(self, balance: float) -> None:
@@ -170,6 +171,16 @@ class PortfolioManager:
         """
         if balance and balance > 0:
             self._balance = float(balance)
+
+    def block_new_buys(self, reason: str) -> None:
+        """Refuse every new position for the lifetime of this instance.
+
+        The scheduler arms this when a session has no trustworthy account
+        balance (broker unreachable and no IBKR snapshot younger than
+        24 h): nothing may be sized on a number nobody measured. Exits
+        never call can_add_position, so SELLs / stops / TPs are untouched.
+        """
+        self._buy_block_reason = reason or "new BUYs blocked for this session"
 
     # ------------------------------------------------------------------
     # Schema: position_metadata (strategy + sector per open position)
@@ -259,6 +270,14 @@ class PortfolioManager:
         """
         ticker   = ticker.upper()
         strategy = strategy.lower().replace("-", "_")
+
+        # 0a. Session-level BUY block (no trustworthy account balance).
+        if self._buy_block_reason:
+            self._log_violation(
+                ticker, strategy, amount_usd, "balance_unavailable",
+                self._buy_block_reason,
+            )
+            return False, self._buy_block_reason
 
         # 0. Drawdown halt — BUY-only block. Designed 2026-05-01 / shipped
         #    2026-05-12. Manual unlock only (see execution.drawdown_halt

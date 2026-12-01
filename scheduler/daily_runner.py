@@ -136,6 +136,7 @@ async def run_batch(
     session_type: str = "signal",
     macro_context: str = "",
     scanner_candidates: set[str] | None = None,
+    block_new_buys: str | None = None,
 ) -> dict:
     """
     Analyse a list of tickers concurrently.
@@ -150,6 +151,9 @@ async def run_batch(
         macro_context:   Session-level macro block from MacroContextAgent.
                          Empty string when the feature is off. Recorded via
                          the macro_context_used flag in signal_events.
+        block_new_buys:  Reason string; when set, the session opens no new
+                         position (the scheduler has no trustworthy account
+                         balance). Exits are unaffected.
 
     Returns:
         dict with keys: results, elapsed_s, success_count, fail_count.
@@ -161,13 +165,24 @@ async def run_batch(
     tracker = _ProgressTracker(len(tickers))
 
     coordinator = Coordinator(macro_context=macro_context)
-    # Push the live account balance into the PortfolioManager so its
-    # MAX_DEPLOYED_PCT cap (60% of account) is computed against the
-    # actual NetLiquidation rather than its placeholder $10k init value.
-    try:
-        coordinator._portfolio_manager.set_account_balance(account_balance)
-    except Exception as exc:
-        log.warning("PortfolioManager balance update failed (non-fatal): %s", exc)
+    if block_new_buys:
+        # Fail closed: if the BUY block cannot be armed, nothing executes.
+        try:
+            coordinator._portfolio_manager.block_new_buys(block_new_buys)
+        except Exception as exc:
+            log.error(
+                "BUY block could not be armed (%s) — session runs analysis-only",
+                exc,
+            )
+            execute = False
+    else:
+        # Push the live account balance into the PortfolioManager so its
+        # MAX_DEPLOYED_PCT cap (60% of account) is computed against the
+        # actual NetLiquidation rather than its placeholder $10k init value.
+        try:
+            coordinator._portfolio_manager.set_account_balance(account_balance)
+        except Exception as exc:
+            log.warning("PortfolioManager balance update failed (non-fatal): %s", exc)
 
     t0 = time.monotonic()
 
@@ -1307,10 +1322,18 @@ class DailyScheduler:
         # Live account balance for risk sizing — fetch once per session
         # (cached as a local variable for the duration of run_batch).
         # We piggyback on the persistent PositionManager trader (clientId=10)
-        # which we just confirmed is connected. Fall back to the configured
-        # balance if the broker query fails so a transient IBKR hiccup never
-        # blocks a session.
+        # which we just confirmed is connected. If the broker query fails
+        # the newest IBKR account snapshot (< 24 h) stands in; without one
+        # the session opens no new position (None → BUY block, balance 0
+        # so the RiskAgent sizes nothing). Never a made-up number.
         account_balance = self._fetch_session_account_balance(run_name)
+        block_new_buys = None
+        if account_balance is None:
+            block_new_buys = (
+                "account balance unavailable (broker query failed, no IBKR "
+                "snapshot younger than 24 h) — no new BUYs this session"
+            )
+            account_balance = 0.0
 
         try:
             batch = asyncio.run(
@@ -1323,6 +1346,7 @@ class DailyScheduler:
                     session_type=session_type,
                     macro_context=macro_context,
                     scanner_candidates=scanner_candidates,
+                    block_new_buys=block_new_buys,
                 )
             )
 
@@ -1421,49 +1445,98 @@ class DailyScheduler:
         # (clientId=1) is separate and still disconnected inside
         # run_batch() itself.
 
-    def _fetch_session_account_balance(self, run_name: str | None = None) -> float:
-        """Live IBKR portfolio value for this session's risk sizing.
+    def _fetch_session_account_balance(self, run_name: str | None = None) -> float | None:
+        """Account value this session's risk sizing may use, or ``None``.
 
-        Also records an ``account_snapshots`` row (2026-09-23): NetLiq,
-        cash, previous-day equity — the read-only portfolio view's source
-        for cash and daily P&L.  ``kind`` is 'eod' for the EOD session
-        (the previous-close reference) and 'session' otherwise.
+        1. Live IBKR NetLiquidation. Also records an ``account_snapshots``
+           row (2026-09-23): NetLiq, cash, previous-day equity — the
+           read-only portfolio view's source for cash and daily P&L.
+           ``kind`` is 'eod' for the EOD session (the previous-close
+           reference) and 'session' otherwise.
+        2. Broker error / zero NetLiquidation: the newest snapshot with
+           ``source='ibkr'`` if it is younger than 24 h (WARNING with its
+           age). The PositionManager writes one every <= 5 min in RTH.
+        3. Neither: ``None``. The caller runs the session without new
+           BUYs; this method logs the ERROR and sends the Telegram alarm.
 
-        Why query the broker instead of using the configured value:
-        before this fix, every session passed the hardcoded $98,412 which
-        only reflected the original paper-account deposit. After currency
-        conversions, deposits, or P&L the real NetLiquidation drifts, and
-        risk sizing on a stale baseline mis-sizes positions by integer
-        multiples (observed: actual base $293k vs hardcoded $98k → 3x
-        undersized).
-
-        Falls back to ``_configured_account_balance()`` on any broker
-        error so a transient IBKR hiccup never blocks a session. The
-        EOD summary still uses the configured baseline (deliberate —
-        see send_eod_summary() and _configured_account_balance()).
+        There is deliberately no configured or hardcoded balance: on
+        2026-10-12 a broker hiccup sized a whole session on the literal
+        paper-deposit value while the account stood near $270k.
         """
         trader = getattr(self, "_position_manager_trader", None)
         if trader is None or not hasattr(trader, "get_account"):
-            return _configured_account_balance()
+            failure = "no broker connection for the balance query"
+        else:
+            try:
+                account = trader.get_account() or {}
+                value = float(account.get("portfolio_value") or 0.0)
+                if value > 0:
+                    log.info(
+                        "Session account balance from IBKR: $%.2f (NetLiquidation)",
+                        value,
+                    )
+                    self._update_drawdown_peak(value)
+                    self._record_account_snapshot(account, run_name)
+                    return value
+                failure = "IBKR returned zero NetLiquidation"
+            except Exception as exc:
+                failure = f"IBKR balance fetch failed: {exc}"
+        return self._balance_from_snapshot(run_name, failure)
+
+    def _balance_from_snapshot(self, run_name: str | None, failure: str) -> float | None:
+        """Newest IBKR snapshot younger than 24 h, else None plus alarm."""
+        session = run_name or "session"
+        snapshot_state = "no account_snapshots row with source='ibkr'"
         try:
-            account = trader.get_account() or {}
-            value = float(account.get("portfolio_value") or 0.0)
-            if value > 0:
-                log.info(
-                    "Session account balance from IBKR: $%.2f (NetLiquidation)",
-                    value,
-                )
-                self._update_drawdown_peak(value)
-                self._record_account_snapshot(account, run_name)
-                return value
-            log.warning(
-                "IBKR returned zero portfolio_value — using configured balance",
-            )
+            from storage.database import Database
+            snap = Database().get_latest_account_snapshot(source="ibkr")
         except Exception as exc:
-            log.warning(
-                "IBKR balance fetch failed (using configured): %s", exc,
-            )
-        return _configured_account_balance()
+            snap = None
+            snapshot_state = f"snapshot lookup failed: {exc}"
+
+        if snap:
+            value = float(snap.get("net_liquidation") or 0.0)
+            age = _snapshot_age(snap.get("ts"))
+            if age is None:
+                snapshot_state = (
+                    f"latest IBKR snapshot has an unusable timestamp ({snap.get('ts')!r})"
+                )
+            elif age > _BALANCE_SNAPSHOT_MAX_AGE:
+                snapshot_state = (
+                    f"latest IBKR snapshot is {age.total_seconds() / 3600:.1f} h old "
+                    f"(limit {_BALANCE_SNAPSHOT_MAX_AGE.total_seconds() / 3600:.0f} h)"
+                )
+            elif value <= 0:
+                snapshot_state = "latest IBKR snapshot has no NetLiquidation"
+            else:
+                log.warning(
+                    "[%s] %s — sizing on the IBKR account snapshot from %s "
+                    "(%.1f h old): $%.2f",
+                    session, failure, snap.get("ts"),
+                    max(age.total_seconds(), 0.0) / 3600, value,
+                )
+                return value
+
+        reason = f"{failure}; {snapshot_state}"
+        log.error(
+            "[%s] No trustworthy account balance (%s) — session runs "
+            "WITHOUT new BUYs",
+            session, reason,
+        )
+        print(f"[scheduler] ERROR {session}: no account balance ({reason}) "
+              "— no new BUYs", flush=True)
+        tg = getattr(self, "_tg", None)
+        if tg:
+            try:
+                tg._send(
+                    f"\U0001f6a8 *{session}: account balance unavailable*\n"
+                    f"Reason: {reason[:300]}\n"
+                    "No new BUYs this session \u2014 nothing is sized without "
+                    "a balance. PositionManager stops / TPs keep running."
+                )
+            except Exception as exc:
+                log.warning("Balance-unavailable Telegram alert failed: %s", exc)
+        return None
 
     @staticmethod
     def _record_account_snapshot(account: dict, run_name: str | None) -> None:
@@ -1597,26 +1670,31 @@ class DailyScheduler:
             self._tg._send("\n".join(lines))
 
 
-# ── EOD summary (shared by daemon + track.py --eod) ──────────────────
+# ── Account snapshot age (session balance fallback + EOD summary) ────
 
-def _configured_account_balance() -> float:
-    """Return the configured paper-trading balance.
+# Oldest IBKR account snapshot that may stand in for a failed live query.
+_BALANCE_SNAPSHOT_MAX_AGE = timedelta(hours=24)
 
-    We do NOT read this from the broker. IBKR paper accounts default to
-    $1,000,000 of "virtual cash" and our actual paper balance is $98,412 \u2014
-    querying the broker would show $1M and mislead every EOD summary.
+
+def _snapshot_age(ts: str | None) -> timedelta | None:
+    """Age of an account_snapshots ``ts`` (ISO, UTC when naive).
+
+    None when the timestamp cannot be read or lies more than five minutes
+    in the future — such a row says nothing reliable about "now".
     """
     try:
-        path = Path(__file__).resolve().parent.parent / "config" / "watchlist.yaml"
-        with open(path) as fh:
-            cfg = yaml.safe_load(fh) or {}
-        bal = (cfg.get("trading") or {}).get("balance")
-        if bal:
-            return float(bal)
-    except Exception:
-        pass
-    return 98_412.0
+        taken = datetime.fromisoformat(str(ts))
+    except (TypeError, ValueError):
+        return None
+    if taken.tzinfo is None:
+        taken = taken.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - taken
+    if age < timedelta(minutes=-5):
+        return None
+    return age
 
+
+# ── EOD summary (shared by daemon + track.py --eod) ──────────────────
 
 def send_eod_summary(tg, batch: dict, tickers: list[str]) -> None:
     """
@@ -1625,9 +1703,14 @@ def send_eod_summary(tg, batch: dict, tickers: list[str]) -> None:
     Reads open positions from the local ``portfolio_positions`` table and
     today's executed trades from ``trade_history`` \u2014 both populated by
     the PositionManager (mark-to-market every 60s) and the broker trade
-    hooks. We deliberately do NOT call ``broker.get_account()``: IBKR
-    paper returns its $1M default which would clobber the actual
-    configured paper balance.
+    hooks.
+
+    Account value and percentage base come from the newest
+    ``account_snapshots`` row with ``source='ibkr'`` (the EOD session
+    writes one right before the batch): portfolio = NetLiquidation, daily
+    % against the previous close (``prev_day_equity``, else
+    NetLiquidation). Without a snapshot the message says so and carries
+    no percentage — there is no configured balance to fall back on.
     """
     if tg is None:
         return
@@ -1643,7 +1726,7 @@ def send_eod_summary(tg, batch: dict, tickers: list[str]) -> None:
     trades_failed = batch.get("fail_count", 0)
 
     # \u2500\u2500 P&L from local DB \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-    account_balance = _configured_account_balance()
+    snapshot: dict | None = None
     realized_today = 0.0
     unrealized = 0.0
     pos_lines: list[str] = []
@@ -1651,6 +1734,10 @@ def send_eod_summary(tg, batch: dict, tickers: list[str]) -> None:
     try:
         from storage.database import Database
         db = Database()
+        try:
+            snapshot = db.get_latest_account_snapshot(source="ibkr")
+        except Exception as exc:
+            log.warning("EOD account snapshot lookup failed (non-fatal): %s", exc)
         today_iso = datetime.now(timezone.utc).date().isoformat()
         with db._connect() as conn:
             row = conn.execute(
@@ -1683,8 +1770,8 @@ def send_eod_summary(tg, batch: dict, tickers: list[str]) -> None:
         log.warning("EOD P&L from DB failed (non-fatal): %s", exc)
 
     daily_pnl = realized_today + unrealized
-    portfolio_value = account_balance + unrealized
-    daily_pct = (daily_pnl / account_balance * 100) if account_balance else 0.0
+    net_liq = float((snapshot or {}).get("net_liquidation") or 0.0)
+    pct_base = float((snapshot or {}).get("prev_day_equity") or 0.0) or net_liq
 
     # Top signals for next session
     strong: list[str] = []
@@ -1696,10 +1783,24 @@ def send_eod_summary(tg, batch: dict, tickers: list[str]) -> None:
             strong.append(f"{r['ticker']} {sig}")
 
     sign = "+" if daily_pnl >= 0 else ""
+    if net_liq > 0:
+        age = _snapshot_age(snapshot.get("ts"))
+        stale = ""
+        if age is None or age > _BALANCE_SNAPSHOT_MAX_AGE:
+            stale = f" [snapshot from {str(snapshot.get('ts'))[:16]}]"
+        portfolio_line = (
+            f"\U0001f4bc Portfolio: ${net_liq:,.0f}{stale} "
+            f"({sign}${daily_pnl:,.0f} today, "
+            f"{sign}{daily_pnl / pct_base * 100:.2f}%)"
+        )
+    else:
+        portfolio_line = (
+            f"\U0001f4bc Portfolio: value unavailable \u2014 no IBKR account "
+            f"snapshot ({sign}${daily_pnl:,.0f} today, no % without a base)"
+        )
     lines = [
         f"\U0001f4ca *EOD Summary \u2014 {day_name}*",
-        f"\U0001f4bc Portfolio: ${portfolio_value:,.0f} "
-        f"({sign}${daily_pnl:,.0f} today, {sign}{daily_pct:.2f}%)",
+        portfolio_line,
         f"   Realized: ${realized_today:+,.0f} \u2502 "
         f"Unrealized: ${unrealized:+,.0f}",
         f"\U0001f4c8 Trades today: {trades_executed} executed, "
