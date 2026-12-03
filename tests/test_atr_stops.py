@@ -161,7 +161,7 @@ class TestATRStopWiderForHighVol:
         entry = 350.0
         agent = make_agent(bars=make_bars(close=entry, tr=0.04 * entry))
 
-        result = agent.calculate_atr_stops("TSLA", entry, direction="BUY")
+        result = agent.calculate_atr_stops("TSLA", entry, direction="BUY", account_balance=10_000.0)
 
         assert result["atr_available"] is True
         assert result["stop_distance"] > 5.0
@@ -173,7 +173,7 @@ class TestATRStopWiderForHighVol:
         agent = make_agent(bars=make_bars(close=entry, tr=0.03 * entry))
 
         result = agent.calculate_atr_stops(
-            "ENPH", entry, direction="BUY", atr_stop_multiplier=1.5,
+            "ENPH", entry, direction="BUY", atr_stop_multiplier=1.5, account_balance=10_000.0,
         )
 
         expected_stop = result["atr"] * 1.5
@@ -186,7 +186,7 @@ class TestATRStopTighterForLowVol:
         entry = 220.0
         agent = make_agent(bars=make_bars(close=entry, tr=0.008 * entry))
 
-        result = agent.calculate_atr_stops("JPM", entry, direction="BUY")
+        result = agent.calculate_atr_stops("JPM", entry, direction="BUY", account_balance=10_000.0)
 
         assert result["atr_available"] is True
         assert result["stop_distance"] < 8.0
@@ -197,8 +197,8 @@ class TestATRStopTighterForLowVol:
             "TSLA": make_bars(close=200.0, tr=0.04 * 200.0),
         })
 
-        r_low = agent.calculate_atr_stops("JPM", 200.0)
-        r_high = agent.calculate_atr_stops("TSLA", 200.0)
+        r_low = agent.calculate_atr_stops("JPM", 200.0, account_balance=10_000.0)
+        r_high = agent.calculate_atr_stops("TSLA", 200.0, account_balance=10_000.0)
 
         assert r_low["stop_distance"] < r_high["stop_distance"]
 
@@ -211,7 +211,7 @@ class TestMinimumRRRatioEnforced:
         # 1.5 stop, 2.5 TP — that's only 1.67:1, code enforces min 2:1
         result = agent.calculate_atr_stops(
             "TEST", 100.0, direction="BUY",
-            atr_stop_multiplier=1.5, atr_tp_multiplier=2.5,
+            atr_stop_multiplier=1.5, atr_tp_multiplier=2.5, account_balance=10_000.0,
         )
 
         assert result["rr_ratio"] >= 2.0
@@ -222,7 +222,7 @@ class TestMinimumRRRatioEnforced:
 
         result = agent.calculate_atr_stops(
             "TEST", 100.0, direction="BUY",
-            atr_stop_multiplier=1.5, atr_tp_multiplier=3.0,
+            atr_stop_multiplier=1.5, atr_tp_multiplier=3.0, account_balance=10_000.0,
         )
 
         assert result["rr_ratio"] == 2.0
@@ -259,7 +259,7 @@ class TestFallbackToFixedWhenATRUnavailable:
         agent = make_agent()
         agent._fetch_atr = MagicMock(return_value=None)
 
-        result = agent.calculate_atr_stops("ZZZZZ", 100.0)
+        result = agent.calculate_atr_stops("ZZZZZ", 100.0, account_balance=10_000.0)
 
         assert result.get("atr_available") is False
 
@@ -304,7 +304,7 @@ class TestATRStopsSellDirection:
         """SELL direction: stop above entry, TP below."""
         agent = make_agent(bars=make_bars(close=100.0, tr=2.0))
 
-        result = agent.calculate_atr_stops("TEST", 100.0, direction="SELL")
+        result = agent.calculate_atr_stops("TEST", 100.0, direction="SELL", account_balance=10_000.0)
 
         assert result["stop_loss"] > 100.0
         assert result["take_profit"] < 100.0
@@ -326,7 +326,7 @@ class TestATRStopFloor:
         # TR = 0.01% of entry → raw stop distance = 0.015% (degenerate).
         agent = make_agent(bars=make_bars(close=entry, tr=0.0001 * entry))
         r = agent.calculate_atr_stops(
-            "XOM", entry, direction="BUY", atr_stop_multiplier=self._MULT,
+            "XOM", entry, direction="BUY", atr_stop_multiplier=self._MULT, account_balance=10_000.0,
         )
         assert r["atr_available"] is True
         assert r["stop_distance"] == pytest.approx(0.01 * entry, abs=1e-6)  # 1.0%
@@ -339,7 +339,7 @@ class TestATRStopFloor:
         entry = 100.0
         agent = make_agent(bars=make_bars(close=entry, tr=0.0001 * entry))
         r = agent.calculate_atr_stops(
-            "XOM", entry, direction="SELL", atr_stop_multiplier=self._MULT,
+            "XOM", entry, direction="SELL", atr_stop_multiplier=self._MULT, account_balance=10_000.0,
         )
         assert r["stop_distance"] == pytest.approx(0.01 * entry, abs=1e-6)
         assert r["stop_loss"] == pytest.approx(entry * 1.01, abs=1e-4)      # 101.00
@@ -351,7 +351,7 @@ class TestATRStopFloor:
         entry = 100.0
         agent = make_agent(bars=make_bars(close=entry, tr=0.015 * entry))
         r = agent.calculate_atr_stops(
-            "TEST", entry, direction="BUY", atr_stop_multiplier=self._MULT,
+            "TEST", entry, direction="BUY", atr_stop_multiplier=self._MULT, account_balance=10_000.0,
         )
         # Raw ATR stop distance = 1.5 * 100 * 0.015 = 2.25 (> 1.0% floor).
         assert r["stop_distance"] == pytest.approx(2.25, abs=1e-3)
@@ -364,7 +364,7 @@ class TestATRStopFloor:
         # tr * mult = 1.0 → tr = 1.0 / 1.5. Raw stop == floor.
         agent = make_agent(bars=make_bars(close=entry, tr=0.01 * entry / self._MULT))
         r = agent.calculate_atr_stops(
-            "TEST", entry, direction="BUY", atr_stop_multiplier=self._MULT,
+            "TEST", entry, direction="BUY", atr_stop_multiplier=self._MULT, account_balance=10_000.0,
         )
         assert r["stop_distance"] == pytest.approx(0.01 * entry, abs=1e-3)
         stop_pct = (entry - r["stop_loss"]) / entry
@@ -377,7 +377,7 @@ class TestATRStopFloor:
         agent = make_agent(bars=make_bars(close=entry, tr=0.0001 * entry))
         r = agent.calculate_atr_stops(
             "XOM", entry, direction="BUY",
-            atr_stop_multiplier=self._MULT, atr_tp_multiplier=3.0,
+            atr_stop_multiplier=self._MULT, atr_tp_multiplier=3.0, account_balance=10_000.0,
         )
         # RR recomputes against the floored stop and must remain >= 2:1.
         assert r["rr_ratio"] >= 2.0
@@ -419,7 +419,7 @@ class TestFamily1Replay:
 
         # AFTER: with the floor, every cripple sits at exactly 1.0%.
         r = agent.calculate_atr_stops(
-            ticker, entry, direction="BUY", atr_stop_multiplier=_MULT,
+            ticker, entry, direction="BUY", atr_stop_multiplier=_MULT, account_balance=10_000.0,
         )
         after_pct = (entry - r["stop_loss"]) / entry
         assert after_pct == pytest.approx(0.01, abs=1e-6)
@@ -430,7 +430,7 @@ class TestFamily1Replay:
         entry = 100.0
         agent = make_agent(bars=make_bars(close=entry, tr=0.0228 * entry / _MULT))
         r = agent.calculate_atr_stops(
-            "CTRL", entry, direction="BUY", atr_stop_multiplier=_MULT,
+            "CTRL", entry, direction="BUY", atr_stop_multiplier=_MULT, account_balance=10_000.0,
         )
         after_pct = (entry - r["stop_loss"]) / entry
         assert after_pct == pytest.approx(0.0228, abs=1e-4)  # unchanged
@@ -443,7 +443,7 @@ class TestFamily1Replay:
                 bars=make_bars(close=entry, tr=rec_pct * entry / _MULT),
             )
             r = agent.calculate_atr_stops(
-                ticker, entry, direction="BUY", atr_stop_multiplier=_MULT,
+                ticker, entry, direction="BUY", atr_stop_multiplier=_MULT, account_balance=10_000.0,
             )
             before = rec_pct * 100
             after = (entry - r["stop_loss"]) / entry * 100

@@ -190,7 +190,7 @@ class Coordinator:
     Examples::
 
         # Combined (default) mode
-        report = Coordinator().run_combined("AAPL")
+        report = Coordinator().run_combined("AAPL", account_balance=nav)
         print(report["combined_signal"])  # "STRONG BUY", "WEAK SELL", ...
 
         # Sentiment only (backward-compatible)
@@ -263,9 +263,10 @@ class Coordinator:
         self._pullback_strategy = PullbackStrategy()
 
         # Portfolio-level safety caps (max positions, sector concentration,
-        # correlation, deployment %). Instantiated with a placeholder balance;
-        # the scheduler calls set_account_balance() each session with the
-        # live IBKR NetLiquidation so MAX_DEPLOYED_PCT scales correctly.
+        # correlation, deployment %). Instantiated WITHOUT a balance — it
+        # refuses every new position until set_account_balance() is called
+        # (scheduler: live IBKR NetLiquidation each session; main.py: the
+        # resolved CLI balance) so MAX_DEPLOYED_PCT never uses a made-up value.
         self._portfolio_manager = PortfolioManager()
 
     # ------------------------------------------------------------------
@@ -617,7 +618,7 @@ class Coordinator:
         self,
         ticker: str,
         *,
-        account_balance: float = 10_000.0,
+        account_balance: float,
         execute: bool = False,
         data_semaphore: asyncio.Semaphore,
         db_lock: asyncio.Lock,
@@ -1618,7 +1619,8 @@ class Coordinator:
         self,
         ticker: str,
         verbose: bool = True,
-        account_balance: float = 10_000.0,
+        *,
+        account_balance: float,
         execute: bool = False,
         session: str | None = None,
     ) -> dict:
@@ -1629,6 +1631,8 @@ class Coordinator:
             ticker:          Stock ticker symbol (e.g. "AAPL").
             verbose:         When True, print step-by-step progress to stdout.
             account_balance: Account size in USD used for position sizing.
+                             Required — no default (live NetLiquidation, an
+                             IBKR snapshot or an explicit --balance).
             execute:         When True, execute the trade via PaperTrader.
 
         Returns:
@@ -1952,7 +1956,7 @@ class Coordinator:
         self,
         ticker: str,
         *,
-        account_balance: float = 10_000.0,
+        account_balance: float,
         execute: bool = False,
         api_semaphore: asyncio.Semaphore,
         data_semaphore: asyncio.Semaphore,
@@ -2698,7 +2702,7 @@ class Coordinator:
         self,
         ticker: str,
         *,
-        account_balance: float = 10_000.0,
+        account_balance: float,
         execute: bool = False,
         api_semaphore: asyncio.Semaphore,
         data_semaphore: asyncio.Semaphore,

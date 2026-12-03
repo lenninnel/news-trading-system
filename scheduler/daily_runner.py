@@ -6,17 +6,18 @@ with configurable concurrency limits.  Prints progress after each ticker.
 
 Usage::
 
-    # Run now with default watchlist (5 concurrent tickers)
+    # Run now with default watchlist — analysis only, no orders.
+    # Balance: IBKR NetLiquidation, else IBKR snapshot < 24 h, else abort.
     python -m scheduler.daily_runner --now
 
-    # Custom watchlist + balance
+    # Send orders (explicit opt-in, same as main.py)
+    python -m scheduler.daily_runner --now --execute
+
+    # Custom watchlist + explicit balance
     python -m scheduler.daily_runner --now --watchlist AAPL,MSFT,NVDA --balance 25000
 
     # More concurrent workers
     python -m scheduler.daily_runner --now --workers 8
-
-    # Dry run (no trade execution)
-    python -m scheduler.daily_runner --now --no-execute
 
     # Run as daemon (4 scheduled runs/day, weekdays only)
     python -m scheduler.daily_runner --daemon
@@ -42,6 +43,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from execution.account_balance import (
+    SNAPSHOT_MAX_AGE,
+    balance_or_exit,
+    fresh_ibkr_snapshot,
+    snapshot_age,
+)
 from orchestrator.coordinator import Coordinator
 
 log = logging.getLogger(__name__)
@@ -130,7 +137,7 @@ async def run_batch(
     tickers: list[str],
     *,
     workers: int = 5,
-    account_balance: float = 10_000.0,
+    account_balance: float,
     execute: bool = False,
     session: str | None = None,
     session_type: str = "signal",
@@ -144,7 +151,9 @@ async def run_batch(
     Args:
         tickers:         List of ticker symbols.
         workers:         Max concurrent tickers.
-        account_balance: Account size in USD.
+        account_balance: Account size in USD (required — live NetLiquidation,
+                         an IBKR snapshot or an explicit --balance; never a
+                         default).
         execute:         When True, execute trades via broker.
         session:         Trading session name (e.g. "US_OPEN").
         session_type:    "signal" | "execution" | "monitor".
@@ -178,7 +187,8 @@ async def run_batch(
     else:
         # Push the live account balance into the PortfolioManager so its
         # MAX_DEPLOYED_PCT cap (60% of account) is computed against the
-        # actual NetLiquidation rather than its placeholder $10k init value.
+        # actual NetLiquidation. Without it the PortfolioManager has no
+        # balance and refuses every new position.
         try:
             coordinator._portfolio_manager.set_account_balance(account_balance)
         except Exception as exc:
@@ -229,7 +239,7 @@ async def run_batch(
 def run_batch_sync(
     tickers: list[str],
     *,
-    account_balance: float = 10_000.0,
+    account_balance: float,
     execute: bool = False,
 ) -> dict:
     """
@@ -1486,36 +1496,15 @@ class DailyScheduler:
     def _balance_from_snapshot(self, run_name: str | None, failure: str) -> float | None:
         """Newest IBKR snapshot younger than 24 h, else None plus alarm."""
         session = run_name or "session"
-        snapshot_state = "no account_snapshots row with source='ibkr'"
-        try:
-            from storage.database import Database
-            snap = Database().get_latest_account_snapshot(source="ibkr")
-        except Exception as exc:
-            snap = None
-            snapshot_state = f"snapshot lookup failed: {exc}"
-
-        if snap:
-            value = float(snap.get("net_liquidation") or 0.0)
-            age = _snapshot_age(snap.get("ts"))
-            if age is None:
-                snapshot_state = (
-                    f"latest IBKR snapshot has an unusable timestamp ({snap.get('ts')!r})"
-                )
-            elif age > _BALANCE_SNAPSHOT_MAX_AGE:
-                snapshot_state = (
-                    f"latest IBKR snapshot is {age.total_seconds() / 3600:.1f} h old "
-                    f"(limit {_BALANCE_SNAPSHOT_MAX_AGE.total_seconds() / 3600:.0f} h)"
-                )
-            elif value <= 0:
-                snapshot_state = "latest IBKR snapshot has no NetLiquidation"
-            else:
-                log.warning(
-                    "[%s] %s — sizing on the IBKR account snapshot from %s "
-                    "(%.1f h old): $%.2f",
-                    session, failure, snap.get("ts"),
-                    max(age.total_seconds(), 0.0) / 3600, value,
-                )
-                return value
+        value, snap, age, snapshot_state = fresh_ibkr_snapshot()
+        if value is not None:
+            log.warning(
+                "[%s] %s — sizing on the IBKR account snapshot from %s "
+                "(%.1f h old): $%.2f",
+                session, failure, snap.get("ts"),
+                max(age.total_seconds(), 0.0) / 3600, value,
+            )
+            return value
 
         reason = f"{failure}; {snapshot_state}"
         log.error(
@@ -1672,26 +1661,10 @@ class DailyScheduler:
 
 # ── Account snapshot age (session balance fallback + EOD summary) ────
 
-# Oldest IBKR account snapshot that may stand in for a failed live query.
-_BALANCE_SNAPSHOT_MAX_AGE = timedelta(hours=24)
-
-
-def _snapshot_age(ts: str | None) -> timedelta | None:
-    """Age of an account_snapshots ``ts`` (ISO, UTC when naive).
-
-    None when the timestamp cannot be read or lies more than five minutes
-    in the future — such a row says nothing reliable about "now".
-    """
-    try:
-        taken = datetime.fromisoformat(str(ts))
-    except (TypeError, ValueError):
-        return None
-    if taken.tzinfo is None:
-        taken = taken.replace(tzinfo=timezone.utc)
-    age = datetime.now(timezone.utc) - taken
-    if age < timedelta(minutes=-5):
-        return None
-    return age
+# Snapshot age helpers live in execution.account_balance (shared with the
+# manual CLIs); the old names stay importable from here.
+_BALANCE_SNAPSHOT_MAX_AGE = SNAPSHOT_MAX_AGE
+_snapshot_age = snapshot_age
 
 
 # ── EOD summary (shared by daemon + track.py --eod) ──────────────────
@@ -1840,15 +1813,26 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--balance",
         type=float,
-        default=10_000.0,
+        default=None,
         metavar="USD",
-        help="Account balance in USD (default: 10000).",
+        help=(
+            "Explicit account balance in USD for position sizing. Without it "
+            "the balance comes from IBKR (NetLiquidation), else from the "
+            "newest IBKR account snapshot (< 24 h); with neither the run aborts."
+        ),
     )
-    parser.add_argument(
+    execution = parser.add_mutually_exclusive_group()
+    execution.add_argument(
+        "--execute",
+        action="store_true",
+        default=False,
+        help="Send orders to the broker. Off by default: --now is analysis-only.",
+    )
+    execution.add_argument(
         "--no-execute",
         action="store_true",
         default=False,
-        help="Skip trade execution (analysis only).",
+        help="Analysis only (the default; kept for existing scripts).",
     )
     parser.add_argument(
         "--workers",
@@ -1876,7 +1860,7 @@ def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
 
     if args.benchmark:
-        _run_benchmark()
+        _run_benchmark(balance_or_exit(args.balance)[0])
         return
 
     if args.daemon:
@@ -1897,20 +1881,21 @@ def main(argv: list[str] | None = None) -> None:
         if args.watchlist
         else DEFAULT_WATCHLIST
     )
-    execute = not args.no_execute
+    execute = bool(args.execute)
+    balance, balance_source = balance_or_exit(args.balance)
 
     print(f"\nAsync batch runner")
     print(f"  Tickers:  {len(tickers)}")
     print(f"  Workers:  {args.workers}")
-    print(f"  Balance:  ${args.balance:,.2f}")
-    print(f"  Execute:  {execute}")
+    print(f"  Balance:  ${balance:,.2f} ({balance_source})")
+    print(f"  Execute:  {execute}{'' if execute else ' (analysis only; --execute sends orders)'}")
     print(f"{'=' * 50}\n")
 
     batch = asyncio.run(
         run_batch(
             tickers,
             workers=args.workers,
-            account_balance=args.balance,
+            account_balance=balance,
             execute=execute,
         )
     )
@@ -1921,8 +1906,8 @@ def main(argv: list[str] | None = None) -> None:
     print(f"{'=' * 50}\n")
 
 
-def _run_benchmark() -> None:
-    """Run sync vs async comparison on 10 tickers."""
+def _run_benchmark(account_balance: float) -> None:
+    """Run sync vs async comparison on 10 tickers (analysis only)."""
     tickers = DEFAULT_WATCHLIST[:10]
 
     print(f"\nBenchmark: {len(tickers)} tickers")
@@ -1930,13 +1915,17 @@ def _run_benchmark() -> None:
 
     # Sync
     print("\n--- Sync ---")
-    sync_result = run_batch_sync(tickers, execute=False)
+    sync_result = run_batch_sync(
+        tickers, account_balance=account_balance, execute=False,
+    )
     print(f"\nSync: {len(tickers)} tickers in {sync_result['elapsed_s']:.1f}s")
 
     # Async
     print("\n--- Async (5 workers) ---")
     async_result = asyncio.run(
-        run_batch(tickers, workers=5, execute=False)
+        run_batch(
+            tickers, workers=5, account_balance=account_balance, execute=False,
+        )
     )
     print(f"\nAsync: {len(tickers)} tickers in {async_result['elapsed_s']:.1f}s")
 

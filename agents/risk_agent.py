@@ -508,7 +508,8 @@ class RiskAgent(BaseAgent):
         atr_stop_multiplier: float = ATR_STOP_MULTIPLIER,
         atr_tp_multiplier: float = ATR_TP_MULTIPLIER,
         account_risk_pct: float = ACCOUNT_RISK_PCT,
-        account_balance: float = 10_000.0,
+        *,
+        account_balance: float,
     ) -> dict:
         """
         ATR-based stop-loss and take-profit calculation.
@@ -520,7 +521,7 @@ class RiskAgent(BaseAgent):
             atr_stop_multiplier: ATR multiplier for stop distance (default 1.5).
             atr_tp_multiplier:   ATR multiplier for take-profit (default 3.0).
             account_risk_pct:    Fraction of account risked per trade (default 0.01).
-            account_balance:     Account value in USD.
+            account_balance:     Account value in USD (required, no default).
 
         Returns:
             dict with stop_loss, take_profit, atr, stop_distance, rr_ratio,
