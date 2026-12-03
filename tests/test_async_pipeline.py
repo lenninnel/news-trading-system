@@ -517,9 +517,10 @@ class TestCLIArgs:
         args = _parse_args(["--now", "--no-execute"])
         assert args.no_execute is True
 
-    def test_balance_default(self):
+    def test_balance_has_no_default(self):
+        """A1b: no made-up balance — without --balance the CLI resolves it."""
         args = _parse_args(["--now"])
-        assert args.balance == 10_000.0
+        assert args.balance is None
 
     def test_balance_custom(self):
         args = _parse_args(["--now", "--balance", "50000"])

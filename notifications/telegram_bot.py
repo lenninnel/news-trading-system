@@ -381,10 +381,11 @@ class TelegramNotifier:
         self,
         signals_count: int,
         trades_count: int,
-        portfolio_value: float,
+        portfolio_value: float | None,
         results: list[dict],
         errors: list[str],
         status: str,
+        portfolio_as_of: str | None = None,
     ) -> None:
         """
         Send an end-of-day summary message.
@@ -392,19 +393,27 @@ class TelegramNotifier:
         Args:
             signals_count:   Total signals generated.
             trades_count:    Total trades executed.
-            portfolio_value: Current total portfolio value in USD.
+            portfolio_value: Current total portfolio value in USD (IBKR
+                             NetLiquidation), or None when unknown.
             results:         List of per-ticker dicts with keys:
                              ticker, signal, conf, traded, trade_id.
             errors:          List of error strings.
             status:          "success" | "partial" | "failed".
+            portfolio_as_of: Timestamp of the snapshot the value comes from.
         """
+        if portfolio_value is None:
+            portfolio_line = "Portfolio value   : unavailable (no IBKR account snapshot)"
+        else:
+            portfolio_line = f"Portfolio value   : ${portfolio_value:,.2f}"
+            if portfolio_as_of:
+                portfolio_line += f" (IBKR snapshot {escape(portfolio_as_of)})"
         status_emoji = _STATUS_EMOJI.get(status, "📋")
         lines = [
             f"{status_emoji} <b>Daily Trading Summary</b> — <code>{escape(status.upper())}</code>",
             "",
             f"Signals generated : {signals_count}",
             f"Trades executed   : {trades_count}",
-            f"Portfolio value   : ${portfolio_value:,.2f}",
+            portfolio_line,
         ]
 
         if results:

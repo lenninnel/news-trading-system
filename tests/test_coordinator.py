@@ -628,6 +628,7 @@ class TestCachedUSOpenPortfolioGate:
 
         result = asyncio.run(c._execute_forward_signals_async(
             "AAPL",
+            account_balance=10_000.0,
             execute=True,
             api_semaphore=asyncio.Semaphore(1),
             data_semaphore=asyncio.Semaphore(1),
@@ -648,6 +649,7 @@ class TestCachedUSOpenPortfolioGate:
 
         result = asyncio.run(c._execute_forward_signals_async(
             "AAPL",
+            account_balance=10_000.0,
             execute=True,
             api_semaphore=asyncio.Semaphore(1),
             data_semaphore=asyncio.Semaphore(1),
@@ -731,6 +733,7 @@ class TestEODBuyGuardrail:
 
         result = asyncio.run(c._execute_forward_signals_async(
             "AAPL",
+            account_balance=10_000.0,
             execute=True,
             api_semaphore=asyncio.Semaphore(1),
             data_semaphore=asyncio.Semaphore(1),
@@ -750,6 +753,7 @@ class TestEODBuyGuardrail:
 
         asyncio.run(c._execute_forward_signals_async(
             "AAPL",
+            account_balance=10_000.0,
             execute=True,
             api_semaphore=asyncio.Semaphore(1),
             data_semaphore=asyncio.Semaphore(1),
@@ -851,6 +855,7 @@ class TestF2ForwardOverrideSanityGate:
         import asyncio
         return asyncio.run(c._execute_forward_signals_async(
             ticker,
+            account_balance=10_000.0,
             execute=True,
             api_semaphore=asyncio.Semaphore(1),
             data_semaphore=asyncio.Semaphore(1),

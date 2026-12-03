@@ -7,15 +7,19 @@ Usage
 
 Examples
 --------
-    python main.py AAPL                          # combined mode, $10k account
-    python main.py NVDA --balance 25000          # combined mode, $25k account
+    python main.py AAPL                          # combined mode, balance from IBKR
+    python main.py NVDA --balance 25000          # combined mode, explicit $25k
     python main.py TSLA --agent sentiment        # sentiment only
     python main.py AAPL --agent technical        # technical only
+
+Combined mode sizes on the IBKR NetLiquidation, else on the newest IBKR
+account snapshot (< 24 h); with neither it aborts unless --balance is given.
 """
 
 import argparse
 
 from config.settings import validate_api_keys
+from execution.account_balance import balance_or_exit
 from execution.broker_factory import get_trading_mode
 from orchestrator.coordinator import Coordinator
 
@@ -154,9 +158,14 @@ def main() -> None:
     parser.add_argument(
         "--balance",
         type=float,
-        default=10_000.0,
+        default=None,
         metavar="USD",
-        help="Account balance in USD for position sizing (default: 10000).",
+        help=(
+            "Explicit account balance in USD for position sizing (combined "
+            "mode). Without it the balance comes from IBKR (NetLiquidation), "
+            "else from the newest IBKR account snapshot (< 24 h); with "
+            "neither the run aborts."
+        ),
     )
     parser.add_argument(
         "--execute",
@@ -193,8 +202,13 @@ def main() -> None:
         print_technical_report(result)
 
     else:
+        balance, balance_source = balance_or_exit(args.balance)
+        print(f"  Balance: ${balance:,.2f} ({balance_source})")
+        # The PortfolioManager starts without a balance and refuses every
+        # new position until it has one (deployment cap needs the real value).
+        coordinator._portfolio_manager.set_account_balance(balance)
         report = coordinator.run_combined(
-            ticker, account_balance=args.balance, execute=args.execute,
+            ticker, account_balance=balance, execute=args.execute,
         )
         print_combined_report(report)
 

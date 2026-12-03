@@ -9,8 +9,11 @@ Usage::
     # Run with Telegram notifications
     python track.py --notify
 
-    # Custom watchlist + balance
+    # Custom watchlist + explicit balance
     python track.py --watchlist AAPL,MSFT,NVDA --balance 25000 --notify
+
+    Without --balance the balance comes from IBKR (NetLiquidation), else
+    from the newest IBKR account snapshot (< 24 h); with neither it aborts.
 
     # Dry run (no trade execution)
     python track.py --no-execute
@@ -37,6 +40,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from execution.account_balance import balance_or_exit  # noqa: E402
 from notifications.telegram_bot import TelegramNotifier  # noqa: E402
 from scheduler.daily_runner import (  # noqa: E402
     DEFAULT_WATCHLIST,
@@ -134,16 +138,10 @@ def _send_notifications(
                 "traded": bool((r.get("execution") or {}).get("trade_id")),
             })
 
-        portfolio_value = sum(
-            r.get("account_balance", 0)
-            for r in results
-            if r is not None
-        )
-        # Use the first non-None result's balance as the portfolio value
-        for r in results:
-            if r is not None:
-                portfolio_value = r.get("account_balance", 0)
-                break
+        # Portfolio value = NetLiquidation of the newest IBKR account
+        # snapshot — not the sizing balance (which may be an explicit
+        # --balance) and never a default.
+        portfolio_value, portfolio_as_of = _snapshot_portfolio_value()
 
         trades_count = sum(
             1 for r in results
@@ -159,12 +157,29 @@ def _send_notifications(
             signals_count=batch["success_count"],
             trades_count=trades_count,
             portfolio_value=portfolio_value,
+            portfolio_as_of=portfolio_as_of,
             results=summary_results,
             errors=errors,
             status=status,
         )
     except Exception as exc:
         log.warning("Telegram daily summary notification failed: %s", exc)
+
+
+def _snapshot_portfolio_value() -> tuple[float | None, str | None]:
+    """(NetLiquidation, ts) of the newest IBKR account snapshot, else (None, None)."""
+    try:
+        from storage.database import Database
+        snap = Database().get_latest_account_snapshot(source="ibkr")
+    except Exception as exc:
+        log.warning("Account snapshot lookup failed (non-fatal): %s", exc)
+        return None, None
+    if not snap:
+        return None, None
+    value = float(snap.get("net_liquidation") or 0.0)
+    if value <= 0:
+        return None, None
+    return value, str(snap.get("ts") or "")[:16] or None
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -186,9 +201,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--balance",
         type=float,
-        default=10_000.0,
+        default=None,
         metavar="USD",
-        help="Account balance in USD (default: 10000).",
+        help=(
+            "Explicit account balance in USD for position sizing. Without it "
+            "the balance comes from IBKR (NetLiquidation), else from the "
+            "newest IBKR account snapshot (< 24 h); with neither the run aborts."
+        ),
     )
     parser.add_argument(
         "--no-execute",
@@ -221,6 +240,7 @@ def main(argv: list[str] | None = None) -> None:
         else DEFAULT_WATCHLIST
     )
     execute = not args.no_execute
+    balance, balance_source = balance_or_exit(args.balance)
 
     # Build Telegram notifier if --notify
     tg: TelegramNotifier | None = None
@@ -237,7 +257,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"\nNews Trading System — track.py")
     print(f"  Tickers:  {len(tickers)}")
     print(f"  Workers:  {args.workers}")
-    print(f"  Balance:  ${args.balance:,.2f}")
+    print(f"  Balance:  ${balance:,.2f} ({balance_source})")
     print(f"  Execute:  {execute}")
     print(f"  Notify:   {'Telegram' if tg else 'off'}")
     print(f"{'=' * 50}\n")
@@ -258,7 +278,7 @@ def main(argv: list[str] | None = None) -> None:
         run_batch(
             tickers,
             workers=args.workers,
-            account_balance=args.balance,
+            account_balance=balance,
             execute=execute,
         )
     )
