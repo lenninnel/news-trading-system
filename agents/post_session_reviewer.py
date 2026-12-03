@@ -166,12 +166,41 @@ def _empty_state() -> dict:
     }
 
 
+def _current_holding_opened(trade_rows) -> dict[str, str]:
+    """ticker → created_at of the BUY that opened the current holding.
+
+    Walks each ticker's trades in order, tracking the net share count:
+    a BUY on a flat book opens a holding; a SELL that brings the net to
+    <= 0 closes it (the next BUY opens a new one). Partial sells leave
+    the opening date alone. Tickers whose history ends flat are omitted.
+    """
+    net: dict[str, float] = {}
+    opened: dict[str, str] = {}
+    for r in trade_rows:
+        ticker = r["ticker"]
+        action = str(r["action"] or "").upper()
+        shares = float(r["shares"] or 0)
+        if action == "BUY":
+            if net.get(ticker, 0.0) <= 0 and r["created_at"]:
+                opened[ticker] = r["created_at"]
+            net[ticker] = max(net.get(ticker, 0.0), 0.0) + shares
+        elif action == "SELL":
+            net[ticker] = net.get(ticker, 0.0) - shares
+            if net[ticker] <= 0:
+                net[ticker] = 0.0
+                opened.pop(ticker, None)
+    return opened
+
+
 def _fetch_positions_with_age(db) -> list[dict]:
     """Return open positions with pnl_pct and days_held computed.
 
-    days_held is MIN(created_at) from trade_history BUY rows for each
-    ticker — the first time we opened the position. One batched query
-    rather than one per position.
+    days_held counts from the opening BUY of the CURRENT holding: the first
+    BUY after the last time the ticker's net share count in trade_history
+    went to 0. A full exit and a later re-buy therefore start a new clock;
+    partial sells do not reset it. (Until 2026-12 this was MIN(created_at)
+    over all BUYs ever, so a re-bought AAPL showed "212 days".)
+    One batched query rather than one per position.
     """
     try:
         with db._connect() as conn:
@@ -180,18 +209,19 @@ def _fetch_positions_with_age(db) -> list[dict]:
                 "FROM portfolio_positions WHERE shares > 0 ORDER BY ticker"
             ).fetchall()
 
-            # Batch fetch the earliest BUY per held ticker
-            age_rows = conn.execute(
-                "SELECT ticker, MIN(created_at) AS first_buy "
-                "FROM trade_history WHERE action = 'BUY' GROUP BY ticker"
-            ).fetchall()
+            # All BUY/SELL rows of the held tickers, in fill order
+            held = [r["ticker"] for r in pos_rows]
+            trade_rows = conn.execute(
+                "SELECT ticker, action, shares, created_at FROM trade_history "
+                f"WHERE ticker IN ({','.join('?' * len(held))}) "
+                "ORDER BY created_at, id",
+                held,
+            ).fetchall() if held else []
     except Exception as exc:
         log.warning("PostSessionReviewer: position query failed: %s", exc)
         return []
 
-    first_buy: dict[str, str] = {
-        r["ticker"]: r["first_buy"] for r in age_rows if r["first_buy"]
-    }
+    first_buy = _current_holding_opened(trade_rows)
 
     today = datetime.now(timezone.utc).date()
     out: list[dict] = []

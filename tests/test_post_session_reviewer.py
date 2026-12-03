@@ -15,7 +15,7 @@ Covers:
          * get_sector returning None
     6. Concentration flag fires only when 2+ open positions share a
        (non-null) sector.
-    7. Stale position flag computed from MIN(created_at) in trade_history
+    7. Stale position flag computed from the opening BUY of the current holding
        when `days_held > STALE_POSITION_DAYS`.
     8. Low-conviction flag pulled from the signals list (trade_executed=True
        AND confidence < LOW_CONVICTION_THRESHOLD).
@@ -592,3 +592,90 @@ def test_scheduler_review_telegram_failure_still_logs(monkeypatch):
     mock_log.log.assert_called_once()
     logged = mock_log.log.call_args[0][0]
     assert logged["bull_case"] == "review body"
+
+
+# ── Holding period of the CURRENT holding (A4a, 2026-12) ─────────────────────
+
+
+def _holding_db(tmp_path, monkeypatch, ticker, shares_held, trades):
+    """DB with one open position and the given (action, shares, days_ago) trades."""
+    path = tmp_path / "hold.db"
+    conn = sqlite3.connect(str(path))
+    conn.execute(PORTFOLIO_DDL)
+    conn.execute(TRADE_HISTORY_DDL)
+    conn.execute(SIGNAL_EVENTS_DDL)
+    now = datetime.now(timezone.utc)
+    conn.execute("INSERT INTO portfolio_positions VALUES (?, ?, ?, ?, ?)",
+                 (ticker, shares_held, 100.0, 100.0 * shares_held, now.isoformat()))
+    for action, shares, days_ago in trades:
+        conn.execute(
+            "INSERT INTO trade_history (ticker, action, shares, price, pnl, created_at) "
+            "VALUES (?, ?, ?, 100.0, 0.0, ?)",
+            (ticker, action, shares, (now - timedelta(days=days_ago)).isoformat()),
+        )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("DB_PATH", str(path))
+
+
+def _days(ticker):
+    state = psr._gather_state("EOD", [], [])
+    return next(p for p in state["positions"] if p["ticker"] == ticker)["days_held"], state
+
+
+def test_rebuy_after_full_exit_counts_from_the_rebuy(tmp_path, monkeypatch):
+    # The 2026-12 case: AAPL first bought ~212 days ago, sold, re-bought 2 days ago.
+    _holding_db(tmp_path, monkeypatch, "AAPL", 10, [
+        ("BUY", 10, 212), ("SELL", 10, 150), ("BUY", 10, 2),
+    ])
+    days, state = _days("AAPL")
+    assert days == 2
+    assert "AAPL" not in {p["ticker"] for p in state["stale"]}
+
+
+def test_partial_sell_does_not_reset_the_clock(tmp_path, monkeypatch):
+    _holding_db(tmp_path, monkeypatch, "NVDA", 4, [
+        ("BUY", 10, 30), ("SELL", 6, 10),
+    ])
+    days, state = _days("NVDA")
+    assert days == 30
+    assert "NVDA" in {p["ticker"] for p in state["stale"]}
+
+
+def test_partial_sell_then_add_keeps_the_original_open(tmp_path, monkeypatch):
+    _holding_db(tmp_path, monkeypatch, "MSFT", 9, [
+        ("BUY", 10, 40), ("SELL", 5, 20), ("BUY", 4, 5),
+    ])
+    assert _days("MSFT")[0] == 40
+
+
+def test_several_round_trips_use_the_last_one(tmp_path, monkeypatch):
+    _holding_db(tmp_path, monkeypatch, "XOM", 3, [
+        ("BUY", 5, 100), ("SELL", 5, 90), ("BUY", 2, 60), ("SELL", 2, 50),
+        ("BUY", 3, 7),
+    ])
+    assert _days("XOM")[0] == 7
+
+
+def test_no_sell_counts_from_the_first_buy_as_before(tmp_path, monkeypatch):
+    _holding_db(tmp_path, monkeypatch, "META", 15, [
+        ("BUY", 10, 25), ("BUY", 5, 3),
+    ])
+    assert _days("META")[0] == 25
+
+
+def test_history_ending_flat_gives_no_age(tmp_path, monkeypatch):
+    """Held per portfolio_positions but trade_history says flat → unknown, not a guess."""
+    _holding_db(tmp_path, monkeypatch, "TSLA", 5, [("BUY", 5, 30), ("SELL", 5, 10)])
+    assert _days("TSLA")[0] is None
+
+
+def test_other_tickers_trades_do_not_interfere(tmp_path, monkeypatch):
+    _holding_db(tmp_path, monkeypatch, "AMD", 10, [("BUY", 10, 8)])
+    conn = sqlite3.connect(str(tmp_path / "hold.db"))
+    conn.execute("INSERT INTO trade_history (ticker, action, shares, price, pnl, created_at) "
+                 "VALUES ('INTC', 'SELL', 50, 1.0, 0.0, ?)",
+                 (datetime.now(timezone.utc).isoformat(),))
+    conn.commit()
+    conn.close()
+    assert _days("AMD")[0] == 8
