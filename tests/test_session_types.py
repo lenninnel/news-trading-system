@@ -405,6 +405,7 @@ class TestSessionTypePipeline:
                 run_batch(
                     ["AAPL"],
                     workers=1,
+                    account_balance=10_000.0,
                     session="MIDDAY",
                     session_type="monitor",
                 )
@@ -438,6 +439,7 @@ class TestSessionTypePipeline:
                 run_batch(
                     ["SAP.XETRA"],
                     workers=1,
+                    account_balance=10_000.0,
                     session="XETRA_PRE",
                     session_type="pre_signal",
                 )

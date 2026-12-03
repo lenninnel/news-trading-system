@@ -22,7 +22,8 @@ Sector groups
 
 CLI
 ---
-  python3 -m execution.portfolio_manager --balance 10000
+  python3 -m execution.portfolio_manager            # balance from IBKR / snapshot
+  python3 -m execution.portfolio_manager --balance 250000
 """
 
 from __future__ import annotations
@@ -116,6 +117,9 @@ class PortfolioManager:
 
     Args:
         account_balance: Total account size in USD (used for deployment %).
+                         No default: until a positive balance is set (here
+                         or via set_account_balance) can_add_position
+                         refuses every new position.
         db_path:         Path to the shared SQLite file.
     """
 
@@ -143,10 +147,16 @@ class PortfolioManager:
 
     def __init__(
         self,
-        account_balance: float = 10_000.0,
+        account_balance: float | None = None,
         db_path: str = DB_PATH,
     ) -> None:
-        self._balance      = account_balance
+        # 0.0 = "no balance known": reports show 0 %, can_add_position
+        # refuses every BUY (no made-up placeholder, see A1/A1b).
+        self._balance      = (
+            float(account_balance)
+            if account_balance is not None and account_balance > 0
+            else 0.0
+        )
         self._db_path      = db_path
         # Latent bug: PaperTrader's first arg is `db: Database | None`,
         # not a path. Passing the path string left self._db as the string,
@@ -164,10 +174,10 @@ class PortfolioManager:
         """Update the balance used for `MAX_DEPLOYED_PCT` cap math.
 
         Coordinator instantiates the PortfolioManager once at startup
-        with a placeholder balance; the scheduler refreshes this each
-        session from live IBKR NetLiquidation so the deployment cap
-        scales with the real account value (was hardcoded against an
-        outdated $98k baseline).
+        without a balance; the scheduler sets this each session from live
+        IBKR NetLiquidation (main.py from the resolved CLI balance) so the
+        deployment cap scales with the real account value. Until it is
+        set, can_add_position refuses every new position.
         """
         if balance and balance > 0:
             self._balance = float(balance)
@@ -278,6 +288,18 @@ class PortfolioManager:
                 self._buy_block_reason,
             )
             return False, self._buy_block_reason
+
+        # 0a'. No account balance set — the deployment cap would be computed
+        #      against nothing. Same refusal as the session BUY block.
+        if self._balance <= 0:
+            reason = (
+                "no account balance set — new BUYs refused "
+                "(PortfolioManager needs the live NetLiquidation)"
+            )
+            self._log_violation(
+                ticker, strategy, amount_usd, "balance_unavailable", reason,
+            )
+            return False, reason
 
         # 0. Drawdown halt — BUY-only block. Designed 2026-05-01 / shipped
         #    2026-05-12. Manual unlock only (see execution.drawdown_halt
@@ -1152,13 +1174,19 @@ def main() -> None:
     parser.add_argument(
         "--balance",
         type=float,
-        default=10_000.0,
+        default=None,
         metavar="USD",
-        help="Account balance for deployment % calculations (default: 10000).",
+        help=(
+            "Explicit account balance for deployment %% calculations. Without "
+            "it the balance comes from IBKR (NetLiquidation), else from the "
+            "newest IBKR account snapshot (< 24 h); with neither it aborts."
+        ),
     )
     args = parser.parse_args()
 
-    pm = PortfolioManager(account_balance=args.balance)
+    from execution.account_balance import balance_or_exit
+    balance, _source = balance_or_exit(args.balance)
+    pm = PortfolioManager(account_balance=balance)
     _print_portfolio_state(pm)
 
 
