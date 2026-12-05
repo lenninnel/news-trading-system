@@ -434,6 +434,19 @@ class PositionManager:
                 ticker, exc,
             )
 
+    def _clear_position_meta(self, ticker: str) -> None:
+        """Delete *ticker*'s position_metadata row. Never raises."""
+        if self._db is None:
+            return
+        try:
+            from execution.portfolio_manager import delete_position_meta
+            delete_position_meta(self._db.db_path, ticker)
+        except Exception as exc:
+            log.warning(
+                "position_metadata clear failed for %s (non-fatal): %s",
+                ticker, exc,
+            )
+
     def _ensure_trader_connected(self) -> bool:
         """Re-establish broker connection if it was torn down between sessions.
 
@@ -772,6 +785,10 @@ class PositionManager:
             # never leaves a dangling trail.
             self._trailing_stops.pop(ticker, None)
             self._clear_persisted_trailing_stop(ticker)
+            # Full close → drop the position_metadata row (strategy /
+            # sector / entry_date), as the coordinator SELL path does.
+            # Partial exits returned above and keep it.
+            self._clear_position_meta(ticker)
             return {
                 "ticker": ticker, "action": trigger,
                 "price": current_price, "pnl_pct": pnl_pct,

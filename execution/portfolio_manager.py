@@ -109,6 +109,33 @@ def _fetch_sector(ticker: str) -> str:
     return sector
 
 
+# ── position_metadata cleanup (shared with the PositionManager) ───────────────
+
+def delete_position_meta(db_path: str, ticker: str) -> int:
+    """Delete *ticker*'s position_metadata row; returns rows deleted.
+
+    Called on every full close — coordinator SELLs (via
+    PortfolioManager.clear_position_meta) and PositionManager stop /
+    trailing-stop / take-profit exits — so a closed position leaves no
+    orphan row. A DB without the table (PortfolioManager never ran)
+    simply has nothing to delete.
+    """
+    conn = sqlite3.connect(db_path, timeout=5.0)
+    try:
+        with conn:
+            cur = conn.execute(
+                "DELETE FROM position_metadata WHERE ticker = ?",
+                (ticker.upper(),),
+            )
+        return cur.rowcount
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return 0
+        raise
+    finally:
+        conn.close()
+
+
 # ── PortfolioManager ──────────────────────────────────────────────────────────
 
 class PortfolioManager:
@@ -246,11 +273,7 @@ class PortfolioManager:
 
     def clear_position_meta(self, ticker: str) -> None:
         """Remove metadata when a position is fully closed."""
-        with self._connect() as conn:
-            conn.execute(
-                "DELETE FROM position_metadata WHERE ticker = ?",
-                (ticker.upper(),),
-            )
+        delete_position_meta(self._db_path, ticker)
 
     # ------------------------------------------------------------------
     # Core check
