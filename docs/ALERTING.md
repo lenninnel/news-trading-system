@@ -186,6 +186,10 @@ cp deployment/systemd/nts-alert@.service deployment/systemd/nts-watchdog.service
 cp deployment/systemd/nts-ohlc-ingest.service deployment/systemd/nts-backup.service deployment/systemd/nts-preann-estimates.service ~/.config/systemd/user/
 mkdir -p ~/.config/systemd/user/nts-trading.service.d
 cp deployment/systemd/nts-trading.service.d/10-alerting.conf ~/.config/systemd/user/nts-trading.service.d/
+for u in nts-api nts-mcp nts-dashboard; do   # same OnFailure drop-in (dashboard: + SuccessExitStatus=143)
+  mkdir -p ~/.config/systemd/user/$u.service.d
+  cp deployment/systemd/$u.service.d/10-alerting.conf ~/.config/systemd/user/$u.service.d/
+done
 systemctl --user daemon-reload
 
 # daemon picks up the Telegram / PositionManager changes

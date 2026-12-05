@@ -22,13 +22,17 @@ ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now
 ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-preann-estimates.service ~/.config/systemd/user/'
 ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-preann-estimates.timer ~/.config/systemd/user/'
 ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-preann-estimates.timer'
-```
 
 # nts-alert@ (OnFailure → Telegram, user scope) + nts-watchdog (absence alerting)
 ssh trading-vps 'cd ~/news-trading-system && cp deployment/systemd/nts-alert@.service deployment/systemd/nts-watchdog.service deployment/systemd/nts-watchdog.timer ~/.config/systemd/user/'
 ssh trading-vps 'cd ~/news-trading-system && mkdir -p ~/.config/systemd/user/nts-trading.service.d && cp deployment/systemd/nts-trading.service.d/10-alerting.conf ~/.config/systemd/user/nts-trading.service.d/'
 ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-watchdog.timer'
 # re-copy the oneshot units above afterwards — they now carry OnFailure=nts-alert@%n.service
+
+# OnFailure drop-ins for the long-running services (same as nts-trading;
+# nts-dashboard's also sets SuccessExitStatus=143 — see the file)
+ssh trading-vps 'cd ~/news-trading-system && for u in nts-api nts-mcp nts-dashboard; do mkdir -p ~/.config/systemd/user/$u.service.d && cp deployment/systemd/$u.service.d/10-alerting.conf ~/.config/systemd/user/$u.service.d/; done'
+ssh trading-vps 'systemctl --user daemon-reload'   # no restart needed; the restart check under "Verify" confirms SuccessExitStatus
 ```
 
 See `docs/ALERTING.md` for what alerts, what deliberately does not, and how
@@ -40,6 +44,15 @@ the watchdog behaves.
 ssh trading-vps 'systemctl --user list-timers --no-pager | grep -E "nts-backup|nts-ohlc-ingest|nts-preann-estimates|nts-watchdog"'
 ssh trading-vps 'cd ~/news-trading-system && set -a && . ./.env && set +a && /usr/bin/python3 scripts/watchdog.py --dry-run --heartbeat'   # preview, sends nothing
 ssh trading-vps 'systemctl --user start nts-alert@selftest.service'   # end-to-end OnFailure chain → one "❌ selftest FAILED" message
+
+# OnFailure drop-ins wired? Each line must name nts-alert@<unit>.service.service
+ssh trading-vps 'for u in nts-trading nts-api nts-mcp nts-dashboard; do systemctl --user show $u -p Id -p OnFailure; done'
+ssh trading-vps 'systemctl --user show nts-dashboard -p SuccessExitStatus'   # → SuccessExitStatus=143
+# Self-test per unit (sends one "❌ nts-api.service FAILED" message with nts-api's real
+# status + journal tail; nts-api itself is not touched). Same for nts-mcp / nts-dashboard.
+ssh trading-vps 'systemctl --user start nts-alert@nts-api.service.service'
+# nts-dashboard: a restart must NOT page any more (before: exit 143 → "failed")
+ssh trading-vps 'systemctl --user restart nts-dashboard && sleep 5 && systemctl --user show nts-dashboard -p Result -p ActiveState'   # → Result=success, active
 ssh trading-vps 'systemctl --user status nts-backup.service --no-pager'
 ssh trading-vps 'systemctl --user status nts-ohlc-ingest.service --no-pager'
 ssh trading-vps 'journalctl --user -u nts-backup -n 30 --no-pager'
@@ -70,7 +83,8 @@ ssh trading-vps 'journalctl --user -u nts-ohlc-ingest -n 30 --no-pager'
   disk, DB readable. One message per run, re-alert every 6 h, recovery message, daily 06:00 UTC status
   block as its own liveness signal. Its failure routes through nts-alert@.)
 - nts-alert@.service (template; `OnFailure=nts-alert@%n.service` on every unit above and, via the
-  drop-in `nts-trading.service.d/10-alerting.conf`, on the daemon. Posts unit result + journal tail.)
+  drop-ins `<unit>.service.d/10-alerting.conf`, on nts-trading, nts-api, nts-mcp and nts-dashboard.
+  Posts unit result + journal tail.)
 - crontab (user `trading`, not a unit): `0 23 * * * … scripts/update_outcomes.py --backfill --quiet`
   — the outcome tracker's safety net after EOD (same tracker, `daily_ohlc` only, idempotent).
 - nts-preann-estimates.timer (daily 11:00 UTC — Q-013 recorded-only Benzinga T-1 pre-announcement estimate snapshot into `benzinga_estimate_preann_snapshot`; standalone, off the trading path)
