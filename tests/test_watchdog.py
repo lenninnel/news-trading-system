@@ -814,6 +814,69 @@ class TestRestartAfterPull:
         assert _by_key(wd.check_commit(h.cfg, h.probes))["restart"].warn
 
 
+# Live case 2026-12-05 (VPS): `git pull` wrote .git/logs/HEAD at
+# 06:04:55.921524, systemd started nts-trading at 06:04:55.973577 — the
+# default ActiveEnterTimestamp "06:04:55" (whole seconds) read as *before*
+# the pull and raised a false "RESTART PENDING".
+LIVE_PULL = datetime(2026, 12, 5, 6, 4, 55, 921524, tzinfo=timezone.utc)
+
+
+def _live_harness(tmp_path, active_enter):
+    h = _commit_harness(tmp_path, marks={
+        "logs/HEAD": LIVE_PULL,
+        "ORIG_HEAD": LIVE_PULL - timedelta(microseconds=9000),
+        "HEAD": LIVE_PULL - timedelta(days=99),
+    })
+    h.systemd.units["nts-trading.service"]["ActiveEnterTimestamp"] = active_enter
+    return h
+
+
+class TestRestartSameSecondAsPull:
+    def test_live_case_microsecond_timestamp_is_ok(self, tmp_path):
+        h = _live_harness(tmp_path, "Sat 2026-12-05 06:04:55.973577 UTC")
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert not c.warn, c.detail
+        assert "RESTART PENDING" not in c.detail
+
+    def test_live_case_whole_second_timestamp_is_ok(self, tmp_path):
+        """Fallback when systemd prints whole seconds only (truncated)."""
+        h = _live_harness(tmp_path, "Sat 2026-12-05 06:04:55 UTC")
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert not c.warn, c.detail
+
+    def test_start_just_before_pull_in_same_second_still_warns(self, tmp_path):
+        h = _live_harness(tmp_path, "Sat 2026-12-05 06:04:55.900000 UTC")
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert c.warn and "RESTART PENDING" in c.detail
+
+    def test_whole_second_start_one_second_before_pull_warns(self, tmp_path):
+        h = _live_harness(tmp_path, "Sat 2026-12-05 06:04:54 UTC")
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert c.warn and "RESTART PENDING" in c.detail
+
+    def test_parse_systemd_ts_keeps_microseconds(self):
+        ts = wd._parse_systemd_ts("Sat 2026-12-05 06:04:55.973577 UTC")
+        assert ts == datetime(2026, 12, 5, 6, 4, 55, 973577, tzinfo=timezone.utc)
+        assert wd._parse_systemd_ts("Sat 2026-12-05 06:04:55 UTC").microsecond == 0
+
+    def test_systemctl_show_requests_microsecond_utc_timestamps(self, monkeypatch):
+        seen = {}
+
+        class _P:
+            returncode = 0
+            stdout = "ActiveEnterTimestamp=Sat 2026-12-05 06:04:55.973577 UTC\n"
+            stderr = ""
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return _P()
+
+        monkeypatch.setattr(wd.subprocess, "run", fake_run)
+        props = wd.systemctl_show("nts-trading.service")
+        assert "--timestamp=us+utc" in seen["cmd"]
+        assert props["ActiveEnterTimestamp"].endswith("55.973577 UTC")
+
+
 class TestCommitInStatusBlock:
     def test_status_block_shows_both_lines_and_counts_warnings(self, tmp_path, monkeypatch):
         monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
