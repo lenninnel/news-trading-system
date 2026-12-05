@@ -224,6 +224,82 @@ class TestDaemon:
         assert "LoadState=not-found" in h.sent[0]
 
 
+class TestServiceRestarts:
+    """nts-api / nts-mcp / nts-dashboard: same NRestarts event as the daemon."""
+
+    UNITS = ("nts-api.service", "nts-mcp.service", "nts-dashboard.service")
+
+    def _h(self, tmp_path):
+        h = Harness(tmp_path, sessions=[("XETRA_PRE", "2026-09-01"), ("XETRA_OPEN", "2026-09-01")])
+        for u in self.UNITS:
+            h.systemd.units[u] = {"LoadState": "loaded", "ActiveState": "active", "NRestarts": "0"}
+        return h
+
+    def test_first_run_records_counts_without_event(self, tmp_path):
+        h = self._h(tmp_path)
+        h.run()
+        st = h.state()
+        assert all(st[f"nrestarts:{u}"] == 0 for u in self.UNITS)
+        assert st["nrestarts"] == 0                      # daemon key unchanged
+        assert not any("EVENT" in m for m in h.sent)
+
+    def test_api_auto_restart_is_reported_every_time(self, tmp_path):
+        h = self._h(tmp_path)
+        h.run()
+        h.systemd.units["nts-api.service"]["NRestarts"] = "2"
+        h.advance(minutes=15); h.run()
+        assert ("EVENT nts-api restart: nts-api.service auto-restarted 2× since the last check "
+                "(NRestarts=2); currently active") in h.sent[-1]
+        n = len(h.sent)
+        h.advance(minutes=15); h.run()
+        assert len(h.sent) == n                          # no restart since → nothing
+        h.systemd.units["nts-api.service"]["NRestarts"] = "3"
+        h.systemd.units["nts-api.service"]["ActiveState"] = "activating"
+        h.advance(minutes=15); h.run()
+        assert "nts-api.service auto-restarted 1× since the last check (NRestarts=3); currently activating" in h.sent[-1]
+
+    def test_mcp_and_dashboard_each_get_their_own_line(self, tmp_path):
+        h = self._h(tmp_path)
+        h.run()
+        h.systemd.units["nts-mcp.service"]["NRestarts"] = "1"
+        h.systemd.units["nts-dashboard.service"]["NRestarts"] = "4"
+        h.advance(minutes=15); h.run()
+        msg = h.sent[-1]
+        assert "EVENT nts-mcp restart: nts-mcp.service auto-restarted 1×" in msg
+        assert "EVENT nts-dashboard restart: nts-dashboard.service auto-restarted 4×" in msg
+        assert "nts-api" not in msg and "daemon restart" not in msg
+
+    def test_counter_reset_only_records(self, tmp_path):
+        """A manual start resets NRestarts — not an event, new baseline."""
+        h = self._h(tmp_path)
+        h.systemd.units["nts-api.service"]["NRestarts"] = "5"
+        h.run()
+        h.systemd.units["nts-api.service"]["NRestarts"] = "0"
+        h.advance(minutes=15); h.run()
+        assert h.state()["nrestarts:nts-api.service"] == 0
+        assert not any("EVENT" in m for m in h.sent)
+
+    def test_unqueryable_or_missing_unit_is_skipped_not_alerted(self, tmp_path):
+        h = self._h(tmp_path)
+        h.run()
+        h.systemd.raise_for.add("nts-mcp.service")
+        h.systemd.units["nts-dashboard.service"]["LoadState"] = "not-found"
+        h.systemd.units["nts-api.service"]["NRestarts"] = "1"
+        h.advance(minutes=15); h.run()
+        msg = h.sent[-1]
+        assert "nts-api.service auto-restarted 1×" in msg
+        assert "nts-mcp" not in msg and "nts-dashboard" not in msg
+        assert h.state()["nrestarts:nts-mcp.service"] == 0   # kept, not reset
+        assert h.state()["failing"] == {}
+
+    def test_restart_events_are_never_state_failures(self, tmp_path):
+        h = self._h(tmp_path)
+        h.run()
+        h.systemd.units["nts-dashboard.service"]["NRestarts"] = "1"
+        h.advance(minutes=15); h.run()
+        assert h.state()["failing"] == {}
+
+
 # ── sessions ────────────────────────────────────────────────────────────────
 
 class TestSessions:

@@ -41,6 +41,7 @@ use it — before, they called a non-existent `send_message` on a notifier that
 | Daemon started | yes | daemon | "🟢 News Trading Daemon started" |
 | Daemon dead / unit failed | **yes** | watchdog (`daemon`) + `nts-alert@` drop-in | watchdog: within 15 min, reminder every 6 h, recovery line. nts-alert@: when systemd gives up restarting |
 | Daemon restart loop | **yes** | watchdog (`restarts` event) | NRestarts delta since last check, reported every time |
+| nts-api / nts-mcp / nts-dashboard restart loop | **yes** | watchdog (`restarts:<unit>` event) + `nts-alert@` drop-in | same NRestarts delta and wording as the daemon (`EVENT nts-api restart: nts-api.service auto-restarted N× since the last check …`). Restarts only — whether these units are *active* is not checked. nts-alert@ fires only if a unit actually reaches `failed` |
 | Scheduled session missing | **yes** | watchdog (`session:<date>:<NAME>`) | session time + 20 min grace without a `session_runs` row, for sessions that exist on today's calendar (`config/sessions.py`: US sessions only on US trading days and before the NY close, XETRA on weekdays — `docs/HOLIDAY_SESSIONS_2026-09-23.md`); per-day keys expire silently at midnight. EOD is at 22:45 UTC (due 23:05) since 2026-09-23 |
 | Session refused to run on a stale daily bar | **yes** | daemon (🛑/⚠️ "stale daily bars") + watchdog (same `session:` key, `session_runs.note` starts with `ABORTED`) | bar-freshness gate, `scheduler/bar_freshness.py`; partial skips are ok with detail |
 | Session started / completed | yes | daemon | not for MIDDAY (monitor) |
@@ -101,7 +102,7 @@ Runs every 15 minutes (`nts-watchdog.timer`). Each run:
    * check flips to failing → **NEW** line;
    * still failing and last alert ≥ 6 h ago → **STILL** line;
    * failing → ok → **OK … recovered after N h** line;
-   * events (auto-restarts) → **EVENT** line every time.
+   * events (auto-restarts of nts-trading, nts-api, nts-mcp, nts-dashboard) → **EVENT** line every time.
 3. Once per day at/after 06:00 UTC adds the **🫀 status block** (every check
    with ✓/✗, kill switch, drawdown halt, open positions).
 4. Sends everything as **one plain-text message** (no parse mode → no 400).

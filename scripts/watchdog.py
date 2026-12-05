@@ -31,6 +31,10 @@ state  gateway        IB Gateway API port accepts TCP (after 2 misses;
 state  disk           ≥ 1 GB free on the DB volume
 state  db             the SQLite DB opens and answers
 event  restarts       nts-trading auto-restarted since the last check
+event  restarts:UNIT  same for nts-api / nts-mcp / nts-dashboard (their
+                      OnFailure drop-ins only fire once a unit reaches
+                      "failed", which Restart=always + RestartSec=10
+                      practically never does)
 info   kill switch, drawdown halt, open positions (status block only)
 info   commit         checkout HEAD vs local origin/main ref (no fetch) and
                       whether the daemon was (re)started after the last
@@ -144,6 +148,11 @@ class Config:
     state_path: Path
     repo_dir: Path = REPO_DIR
     daemon_unit: str = "nts-trading.service"
+    # Further long-running units whose auto-restarts are reported like the
+    # daemon's (NRestarts delta). Only the restart event — not "active".
+    restart_watch_units: tuple[str, ...] = (
+        "nts-api.service", "nts-mcp.service", "nts-dashboard.service",
+    )
     ingest_timer: str = "nts-ohlc-ingest.timer"
     backup_timer: str = "nts-backup.timer"
     backup_dir: Path = Path("/home/trading/backups")
@@ -395,16 +404,58 @@ def check_daemon(cfg: Config, probes: Probes, state: dict) -> list[Check]:
         )
     results = [Check("daemon", "daemon", "state", active, detail)]
 
-    prev = state.get("nrestarts")
-    if isinstance(prev, int) and n_restarts > prev:
-        results.append(Check(
-            "restarts", "daemon restart", "event", False,
-            f"{cfg.daemon_unit} auto-restarted {n_restarts - prev}× since the last "
-            f"check (NRestarts={n_restarts}); currently "
-            f"{'active' if active else props.get('ActiveState')}",
-        ))
-    state["nrestarts"] = n_restarts
+    ev = _restart_event(cfg.daemon_unit, props, state, state_key="nrestarts",
+                        key="restarts", label="daemon restart")
+    if ev is not None:
+        results.append(ev)
     return results
+
+
+def _restart_event(unit: str, props: dict[str, str], state: dict, *,
+                   state_key: str, key: str, label: str) -> Check | None:
+    """Event when NRestarts grew since the last run; remembers the count.
+
+    The first run (no stored count) and a drop (counter reset by a manual
+    start) only record the new value.
+    """
+    n_restarts = int(props.get("NRestarts") or 0)
+    prev = state.get(state_key)
+    state[state_key] = n_restarts
+    if not (isinstance(prev, int) and n_restarts > prev):
+        return None
+    active = props.get("ActiveState") == "active"
+    return Check(
+        key, label, "event", False,
+        f"{unit} auto-restarted {n_restarts - prev}× since the last "
+        f"check (NRestarts={n_restarts}); currently "
+        f"{'active' if active else props.get('ActiveState')}",
+    )
+
+
+def check_service_restarts(cfg: Config, probes: Probes, state: dict) -> list[Check]:
+    """Auto-restart events for ``cfg.restart_watch_units`` (api/mcp/dashboard).
+
+    Same logic and wording as the daemon's ``restarts`` event; state key
+    ``nrestarts:<unit>``. A unit that cannot be queried or is not loaded
+    yields no event and keeps its stored count (logged, not alerted —
+    this check watches restarts, not presence).
+    """
+    out: list[Check] = []
+    for unit in cfg.restart_watch_units:
+        try:
+            props = probes.systemctl_show(unit)
+        except Exception as exc:
+            log.warning("restart check: cannot query systemd for %s: %s", unit, exc)
+            continue
+        if props.get("LoadState") not in ("loaded", None):
+            log.warning("restart check: %s LoadState=%s", unit, props.get("LoadState"))
+            continue
+        name = unit.removesuffix(".service")
+        ev = _restart_event(unit, props, state, state_key=f"nrestarts:{unit}",
+                            key=f"restarts:{unit}", label=f"{name} restart")
+        if ev is not None:
+            out.append(ev)
+    return out
 
 
 def check_timer(unit: str, probes: Probes) -> Check:
@@ -751,6 +802,7 @@ def info_checks(cfg: Config, conn: sqlite3.Connection | None,
 def run_checks(cfg: Config, probes: Probes, state: dict) -> list[Check]:
     checks: list[Check] = []
     checks.extend(check_daemon(cfg, probes, state))
+    checks.extend(check_service_restarts(cfg, probes, state))
     checks.append(check_gateway(cfg, probes, state))
 
     conn: sqlite3.Connection | None = None
