@@ -327,10 +327,19 @@ class TestXetraTickerFiltering:
     XETRA tickers were removed from the live watchlist on 2026-04-09. The
     scheduler routing logic still needs to work in case they are re-added,
     so these tests stub the loaders to inject XETRA + US tickers explicitly.
+
+    The clock is pinned: ``_execute_run`` asks ``_session_allowed_today``
+    (config.sessions.session_runs_on) for *today*. On the system clock these
+    tests failed on weekends (every session "weekend"), on NYSE holidays
+    (US sessions) and on early-close days (MIDDAY) — run_batch was never
+    called and the captured ticker list stayed None.
     """
 
     _STUB_US = ["NVDA", "META", "JPM"]
     _STUB_XETRA = ["SAP.XETRA", "SIE.XETRA"]
+    # Tuesday, regular US + XETRA trading day, no early close.
+    _TRADING_DAY = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    _SATURDAY = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 
     @pytest.fixture
     def mixed_scheduler(self):
@@ -339,8 +348,18 @@ class TestXetraTickerFiltering:
             full_watchlist=self._STUB_US + self._STUB_XETRA
         )
 
-    def _captured_tickers(self, scheduler, session_name):
-        """Execute a session and return the ticker list passed to run_batch."""
+    @staticmethod
+    def _frozen_datetime(instant):
+        """``datetime`` stand-in for scheduler.daily_runner whose now() is fixed."""
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant if tz is None else instant.astimezone(tz)
+        return _Frozen
+
+    def _captured_tickers(self, scheduler, session_name, now=None):
+        """Execute a session at ``now`` (default: a regular Tuesday) and
+        return the ticker list passed to run_batch (None if it was skipped)."""
         run = scheduler._run_for_session(session_name)
         assert run is not None, f"No schedule entry for {session_name}"
         captured = {}
@@ -358,10 +377,18 @@ class TestXetraTickerFiltering:
              patch("scheduler.daily_runner._is_execution_allowed", return_value=(False, "test")), \
              patch.object(DailyScheduler, "_load_us_tickers", return_value=list(self._STUB_US)), \
              patch.object(DailyScheduler, "_load_xetra_tickers", return_value=list(self._STUB_XETRA)), \
-             patch.object(DailyScheduler, "_claim_session_slot", return_value=True):
+             patch.object(DailyScheduler, "_claim_session_slot", return_value=True), \
+             patch("scheduler.daily_runner.datetime",
+                   self._frozen_datetime(now or self._TRADING_DAY)):
             scheduler._execute_run(run)
 
         return captured.get("tickers")
+
+    def test_clock_is_pinned_weekend_would_skip(self, mixed_scheduler):
+        """Guard against regressing to the system clock: the same run on a
+        Saturday is skipped by the calendar, on the pinned Tuesday it runs."""
+        assert self._captured_tickers(mixed_scheduler, "US_OPEN", now=self._SATURDAY) is None
+        assert self._captured_tickers(mixed_scheduler, "US_OPEN") is not None
 
     def test_xetra_pre_includes_xetra_tickers(self, mixed_scheduler):
         tickers = self._captured_tickers(mixed_scheduler, "XETRA_PRE")
