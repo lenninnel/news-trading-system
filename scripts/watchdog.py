@@ -249,9 +249,16 @@ _SHOW_PROPS = (
 
 
 def systemctl_show(unit: str) -> dict[str, str]:
-    """``systemctl --user show <unit>`` → {prop: value}. Raises on failure."""
+    """``systemctl --user show <unit>`` → {prop: value}. Raises on failure.
+
+    ``--timestamp=us+utc`` (systemd ≥ 248) makes timestamps carry
+    microseconds in UTC, e.g. ``Sat 2026-12-05 06:04:55.973577 UTC``. The
+    default format truncates to whole seconds, which made a restart in the
+    same second as a ``git pull`` look older than the pull (check_commit).
+    """
     proc = subprocess.run(
-        ["systemctl", "--user", "show", unit, "--no-pager", "-p", _SHOW_PROPS],
+        ["systemctl", "--user", "show", unit, "--no-pager", "--timestamp=us+utc",
+         "-p", _SHOW_PROPS],
         capture_output=True, text=True, timeout=20, check=False,
     )
     if proc.returncode != 0:
@@ -349,15 +356,22 @@ def _fmt_ts(dt: datetime) -> str:
 
 
 def _parse_systemd_ts(value: str) -> datetime | None:
-    """'Mon 2026-08-31 14:02:11 UTC' → aware datetime (None if unparsable)."""
+    """'Mon 2026-08-31 14:02:11[.123456] UTC' → aware datetime (None if unparsable)."""
     parts = value.split()
     if len(parts) < 3:
         return None
+    fmt = "%Y-%m-%d %H:%M:%S.%f" if "." in parts[2] else "%Y-%m-%d %H:%M:%S"
     try:
-        naive = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M:%S")
+        naive = datetime.strptime(f"{parts[1]} {parts[2]}", fmt)
     except ValueError:
         return None
     return naive.replace(tzinfo=timezone.utc)
+
+
+def _has_subseconds(value: str) -> bool:
+    """True if a systemd timestamp string carries a fractional second."""
+    parts = value.split()
+    return len(parts) >= 3 and "." in parts[2]
 
 
 def _age_h(now: datetime, then: datetime) -> float:
@@ -671,7 +685,8 @@ def check_commit(cfg: Config, probes: Probes) -> list[Check]:
     marks = [(m, t) for m, t in marks if t is not None]
     try:
         props = probes.systemctl_show(cfg.daemon_unit)
-        started = _parse_systemd_ts(props.get("ActiveEnterTimestamp", ""))
+        started_raw = props.get("ActiveEnterTimestamp", "")
+        started = _parse_systemd_ts(started_raw)
         active = props.get("ActiveState") == "active"
     except Exception as exc:
         out.append(Check("restart", "daemon restart", "info", None,
@@ -683,11 +698,15 @@ def check_commit(cfg: Config, probes: Probes) -> list[Check]:
         return out
     marker, changed_ts = max(marks, key=lambda mt: mt[1])
     changed = datetime.fromtimestamp(changed_ts, tz=timezone.utc)
+    # A start timestamp in whole seconds (systemd without --timestamp=us)
+    # is truncated: a restart 50 ms after a pull in the same second would
+    # read as "before" it. Compare at that same resolution then.
+    changed_cmp = changed if _has_subseconds(started_raw) else changed.replace(microsecond=0)
     if not active or started is None:
         out.append(Check("restart", "daemon restart", "info", None,
                          f"daemon not active — last checkout change {_fmt_ts(changed)}",
                          warn=True))
-    elif started >= changed:
+    elif started >= changed_cmp:
         out.append(Check("restart", "daemon restart", "info", None,
                          f"started {_fmt_ts(started)}, after the last checkout change "
                          f"{_fmt_ts(changed)} ({marker})"))
