@@ -1401,6 +1401,19 @@ class DailyScheduler:
                         except Exception:
                             pass
 
+                # Daily NTS ↔ IBKR reconciliation (A2): import today's
+                # executions, compare positions + fills, alert on any
+                # difference.  Runs after the summary so it can never hold
+                # it up; run_daily_reconciliation never raises (failures
+                # are an ERROR + Telegram alarm of its own) — the guard
+                # below only covers an import error.
+                try:
+                    from execution.broker_reconciliation import run_daily_reconciliation
+                    recon = run_daily_reconciliation(tg=self._tg)
+                    print(f"[scheduler] {recon.summary()}", flush=True)
+                except Exception as exc:
+                    log.error("EOD broker reconciliation crashed: %s", exc, exc_info=True)
+
                 # Nightly per-strategy performance tracker
                 try:
                     from analytics.strategy_performance import StrategyPerformanceTracker
