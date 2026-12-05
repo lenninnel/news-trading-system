@@ -32,6 +32,10 @@ state  disk           ≥ 1 GB free on the DB volume
 state  db             the SQLite DB opens and answers
 event  restarts       nts-trading auto-restarted since the last check
 info   kill switch, drawdown halt, open positions (status block only)
+info   commit         checkout HEAD vs local origin/main ref (no fetch) and
+                      whether the daemon was (re)started after the last
+                      checkout change; a mismatch is a ⚠ warning in the
+                      status block, never an alert
 
 Messaging policy (few messages that mean something)
 ----------------------------------------------------
@@ -275,6 +279,30 @@ def disk_free_gb(path: Path) -> float:
     return shutil.disk_usage(target).free / (1024 ** 3)
 
 
+def git_cmd(repo: Path, args: list[str]) -> str:
+    """``git -C repo <args>`` → stripped stdout. Raises on failure.
+
+    Read-only plumbing only (rev-parse / rev-list): never fetches, so the
+    comparison is against whatever origin/main the last pull left behind.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git {' '.join(args)} rc={proc.returncode}: {proc.stderr.strip()[:200]}"
+        )
+    return proc.stdout.strip()
+
+
+def file_mtime(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
 @dataclass
 class Probes:
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
@@ -282,6 +310,8 @@ class Probes:
     tcp_open: Callable[[str, int], bool] = tcp_open
     disk_free_gb: Callable[[Path], float] = disk_free_gb
     hostname: Callable[[], str] = socket.gethostname
+    git: Callable[[Path, list[str]], str] = git_cmd
+    file_mtime: Callable[[Path], "float | None"] = file_mtime
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +328,8 @@ class Check:
     muted: bool = False  # condition present but alert deliberately suppressed
                          # (planned maintenance); shown honestly in the
                          # status block, never counted as failing
+    warn: bool = False   # info-only deviation worth a look (⚠ in the status
+                         # block); never alerts, never counted as failing
 
     @property
     def failing(self) -> bool:
@@ -306,7 +338,7 @@ class Check:
     @property
     def mark(self) -> str:
         if self.kind == "info":
-            return "·"
+            return "⚠" if self.warn else "·"
         if self.muted:
             return "⏸"
         return "✓" if self.ok else "✗"
@@ -575,6 +607,98 @@ def check_disk(cfg: Config, probes: Probes) -> Check:
                  f"{free:.1f} GB free on DB volume" + ("" if ok else f" (min {cfg.disk_min_gb} GB)"))
 
 
+# Files whose mtime marks "the checkout's code last changed": the HEAD
+# reflog is appended on every HEAD move (pull, merge, reset, checkout);
+# ORIG_HEAD is written by merge/reset/rebase (so by a non-ff pull); HEAD
+# itself on a branch switch. FETCH_HEAD is deliberately NOT used — a bare
+# `git fetch` rewrites it without changing the running code, which would
+# raise a false "restart pending".
+_CODE_CHANGE_MARKERS = ("logs/HEAD", "ORIG_HEAD", "HEAD")
+
+
+def check_commit(cfg: Config, probes: Probes) -> list[Check]:
+    """Which commit the VPS checkout is on, and whether the daemon runs it.
+
+    Two info lines for the status block, each with ``warn=True`` on a
+    deviation (never an alert, never failing):
+
+    * ``commit``  — HEAD vs the LOCAL ``origin/main`` ref (no fetch).
+    * ``restart`` — daemon ActiveEnterTimestamp vs the newest code-change
+      marker in ``.git`` (see ``_CODE_CHANGE_MARKERS``). A daemon started
+      before the last checkout change still runs the old code.
+    """
+    git_dir = cfg.repo_dir / ".git"
+    if not git_dir.exists():
+        return [Check("commit", "running commit", "info", None,
+                      f"{cfg.repo_dir} is not a git checkout — not compared")]
+
+    out: list[Check] = []
+    try:
+        head = probes.git(cfg.repo_dir, ["rev-parse", "HEAD"])
+        branch = probes.git(cfg.repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"])
+    except Exception as exc:
+        return [Check("commit", "running commit", "info", None,
+                      f"cannot read HEAD: {exc}", warn=True)]
+    where = "detached HEAD" if branch == "HEAD" else f"branch {branch}"
+    try:
+        main = probes.git(cfg.repo_dir, ["rev-parse", "origin/main"])
+    except Exception:
+        main = None
+    if main is None:
+        out.append(Check("commit", "running commit", "info", None,
+                         f"{head[:8]} ({where}); no local origin/main ref to compare",
+                         warn=True))
+    elif head == main:
+        out.append(Check("commit", "running commit", "info", None,
+                         f"{head[:8]} ({where}) = origin/main (local ref, no fetch)"))
+    else:
+        counts = ""
+        try:
+            ahead, behind = probes.git(
+                cfg.repo_dir, ["rev-list", "--left-right", "--count", f"HEAD...{main}"]
+            ).split()
+            counts = f", {ahead} ahead / {behind} behind"
+        except Exception:
+            pass
+        out.append(Check("commit", "running commit", "info", None,
+                         f"{head[:8]} ({where}) ≠ origin/main {main[:8]}"
+                         f"{counts} (local ref, no fetch)", warn=True))
+
+    # Restart after the last checkout change?
+    marks = [
+        (m, probes.file_mtime(git_dir / m)) for m in _CODE_CHANGE_MARKERS
+    ]
+    marks = [(m, t) for m, t in marks if t is not None]
+    try:
+        props = probes.systemctl_show(cfg.daemon_unit)
+        started = _parse_systemd_ts(props.get("ActiveEnterTimestamp", ""))
+        active = props.get("ActiveState") == "active"
+    except Exception as exc:
+        out.append(Check("restart", "daemon restart", "info", None,
+                         f"cannot query systemd for {cfg.daemon_unit}: {exc}", warn=True))
+        return out
+    if not marks:
+        out.append(Check("restart", "daemon restart", "info", None,
+                         "no checkout-change marker in .git — not compared", warn=True))
+        return out
+    marker, changed_ts = max(marks, key=lambda mt: mt[1])
+    changed = datetime.fromtimestamp(changed_ts, tz=timezone.utc)
+    if not active or started is None:
+        out.append(Check("restart", "daemon restart", "info", None,
+                         f"daemon not active — last checkout change {_fmt_ts(changed)}",
+                         warn=True))
+    elif started >= changed:
+        out.append(Check("restart", "daemon restart", "info", None,
+                         f"started {_fmt_ts(started)}, after the last checkout change "
+                         f"{_fmt_ts(changed)} ({marker})"))
+    else:
+        out.append(Check("restart", "daemon restart", "info", None,
+                         f"RESTART PENDING — daemon up since {_fmt_ts(started)}, but the "
+                         f"checkout changed at {_fmt_ts(changed)} ({marker}); the running "
+                         f"code may not be HEAD", warn=True))
+    return out
+
+
 def info_checks(cfg: Config, conn: sqlite3.Connection | None,
                 now: "datetime | None" = None) -> list[Check]:
     out: list[Check] = []
@@ -649,6 +773,7 @@ def run_checks(cfg: Config, probes: Probes, state: dict) -> list[Check]:
     checks.append(check_timer(cfg.backup_timer, probes))
     checks.append(check_disk(cfg, probes))
     checks.extend(info_checks(cfg, conn, probes.now()))
+    checks.extend(check_commit(cfg, probes))
     if conn is not None:
         conn.close()
     return checks
@@ -777,9 +902,12 @@ def compose(cfg: Config, probes: Probes, state: dict, checks: list[Check],
             lines.append(f"{c.mark} {c.label}: {c.detail}")
         n_fail = sum(1 for c in checks if c.failing)
         n_muted = sum(1 for c in checks if c.muted)
+        n_warn = sum(1 for c in checks if c.warn)
         summary = f"{n_fail} failing check(s)." if n_fail else "All checks passing."
         if n_muted:
             summary += f" {n_muted} muted (planned maintenance)."
+        if n_warn:
+            summary += f" {n_warn} warning(s) (⚠)."
         lines.append(summary)
 
     return Outcome("\n".join(lines), new_failures, reminders, recoveries, events, heartbeat_due)
