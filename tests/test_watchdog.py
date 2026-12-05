@@ -670,3 +670,169 @@ class TestHolidayCalendar:
         h = Harness(tmp_path, sessions=[("XETRA_PRE", "2026-09-01"), ("XETRA_OPEN", "2026-09-01")])
         h.run("--heartbeat")
         assert "US calendar" not in h.sent[0]
+
+
+# ── A4b: running commit + restart after pull (status block, warn only) ──────
+
+
+class FakeGit:
+    """git probe: canned rev-parse / rev-list answers, or an exception."""
+
+    def __init__(self, head="a" * 40, main="a" * 40, branch="main",
+                 counts="0\t0", fail: set[str] | None = None):
+        self.head, self.main, self.branch, self.counts = head, main, branch, counts
+        self.fail = fail or set()
+        self.calls: list[list[str]] = []
+
+    def __call__(self, repo, args):
+        self.calls.append(list(args))
+        key = " ".join(args)
+        for f in self.fail:
+            if f in key:
+                raise RuntimeError(f"fatal: {f}")
+        if args == ["rev-parse", "HEAD"]:
+            return self.head
+        if args == ["rev-parse", "--abbrev-ref", "HEAD"]:
+            return self.branch
+        if args == ["rev-parse", "origin/main"]:
+            return self.main
+        if args[:3] == ["rev-list", "--left-right", "--count"]:
+            return self.counts
+        raise AssertionError(f"unexpected git call {args}")
+
+
+# Daemon ActiveEnterTimestamp in FakeSystemd: Mon 2026-08-31 14:02:11 UTC
+DAEMON_START = datetime(2026, 8, 31, 14, 2, 11, tzinfo=timezone.utc)
+
+
+_TODAY_RAN = [("XETRA_PRE", "2026-09-01"), ("XETRA_OPEN", "2026-09-01")]
+
+
+def _commit_harness(tmp_path, *, git=None, marks=None):
+    h = Harness(tmp_path, sessions=_TODAY_RAN)
+    (tmp_path / ".git").mkdir()
+    h.git = git or FakeGit()
+    marks = {"logs/HEAD": DAEMON_START - timedelta(hours=2)} if marks is None else marks
+    stamps = {tmp_path / ".git" / k: v.timestamp() for k, v in marks.items()}
+    h.probes.git = h.git
+    h.probes.file_mtime = lambda p: stamps.get(p)
+    return h
+
+
+def _by_key(checks):
+    return {c.key: c for c in checks}
+
+
+class TestRunningCommit:
+    def test_head_equals_origin_main_is_plain_info(self, tmp_path):
+        h = _commit_harness(tmp_path)
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["commit"]
+        assert c.kind == "info" and not c.warn
+        assert "aaaaaaaa (branch main) = origin/main" in c.detail
+        assert "no fetch" in c.detail
+
+    def test_head_differs_from_origin_main_warns_with_counts(self, tmp_path):
+        h = _commit_harness(tmp_path, git=FakeGit(head="b" * 40, counts="0\t3"))
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["commit"]
+        assert c.warn and c.mark == "⚠"
+        assert "bbbbbbbb" in c.detail and "≠ origin/main aaaaaaaa" in c.detail
+        assert "0 ahead / 3 behind" in c.detail
+
+    def test_never_fetches(self, tmp_path):
+        h = _commit_harness(tmp_path, git=FakeGit(head="b" * 40))
+        wd.check_commit(h.cfg, h.probes)
+        assert all(call[0] in ("rev-parse", "rev-list") for call in h.git.calls)
+        assert not any("fetch" in " ".join(call) for call in h.git.calls)
+
+    def test_missing_origin_main_warns(self, tmp_path):
+        h = _commit_harness(tmp_path, git=FakeGit(fail={"origin/main"}))
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["commit"]
+        assert c.warn and "no local origin/main" in c.detail
+
+    def test_detached_head_is_named(self, tmp_path):
+        h = _commit_harness(tmp_path, git=FakeGit(branch="HEAD"))
+        assert "detached HEAD" in _by_key(wd.check_commit(h.cfg, h.probes))["commit"].detail
+
+    def test_git_failure_warns_but_does_not_raise(self, tmp_path):
+        h = _commit_harness(tmp_path, git=FakeGit(fail={"rev-parse HEAD"}))
+        checks = wd.check_commit(h.cfg, h.probes)
+        assert len(checks) == 1 and checks[0].warn and "cannot read HEAD" in checks[0].detail
+
+    def test_not_a_git_checkout_is_quiet_info(self, tmp_path):
+        h = Harness(tmp_path)                       # no .git in repo_dir
+        checks = wd.check_commit(h.cfg, h.probes)
+        assert len(checks) == 1 and not checks[0].warn
+        assert "not a git checkout" in checks[0].detail
+
+
+class TestRestartAfterPull:
+    def test_daemon_started_after_last_change_is_ok(self, tmp_path):
+        h = _commit_harness(tmp_path)
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert not c.warn
+        assert "started 2026-08-31 14:02 UTC" in c.detail and "logs/HEAD" in c.detail
+
+    def test_pull_after_daemon_start_warns_restart_pending(self, tmp_path):
+        h = _commit_harness(tmp_path, marks={
+            "logs/HEAD": DAEMON_START + timedelta(hours=1),
+            "HEAD": DAEMON_START - timedelta(days=30),
+        })
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert c.warn and "RESTART PENDING" in c.detail
+        assert "2026-08-31 15:02 UTC (logs/HEAD)" in c.detail
+
+    def test_orig_head_counts_as_a_code_change(self, tmp_path):
+        h = _commit_harness(tmp_path, marks={
+            "logs/HEAD": DAEMON_START - timedelta(hours=1),
+            "ORIG_HEAD": DAEMON_START + timedelta(minutes=5),
+        })
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert c.warn and "(ORIG_HEAD)" in c.detail
+
+    def test_fetch_head_alone_does_not_count(self, tmp_path):
+        """A bare `git fetch` changes no running code."""
+        h = _commit_harness(tmp_path, marks={
+            "logs/HEAD": DAEMON_START - timedelta(hours=1),
+            "FETCH_HEAD": DAEMON_START + timedelta(hours=5),
+        })
+        assert not _by_key(wd.check_commit(h.cfg, h.probes))["restart"].warn
+
+    def test_inactive_daemon_warns(self, tmp_path):
+        h = _commit_harness(tmp_path)
+        h.systemd.units["nts-trading.service"]["ActiveState"] = "failed"
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert c.warn and "not active" in c.detail
+
+    def test_systemd_failure_warns_but_does_not_raise(self, tmp_path):
+        h = _commit_harness(tmp_path)
+        h.systemd.raise_for.add("nts-trading.service")
+        c = _by_key(wd.check_commit(h.cfg, h.probes))["restart"]
+        assert c.warn and "cannot query systemd" in c.detail
+
+    def test_no_markers_warns(self, tmp_path):
+        h = _commit_harness(tmp_path, marks={})
+        assert _by_key(wd.check_commit(h.cfg, h.probes))["restart"].warn
+
+
+class TestCommitInStatusBlock:
+    def test_status_block_shows_both_lines_and_counts_warnings(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+        monkeypatch.setenv("TELEGRAM_CHAT_ID", "c")
+        h = _commit_harness(tmp_path, git=FakeGit(head="b" * 40, counts="0\t2"), marks={
+            "logs/HEAD": DAEMON_START + timedelta(hours=1)})
+        rc = wd.main(["--heartbeat"], probes=h.probes, cfg=h.cfg, sender=h.sender)
+        assert rc == 0
+        msg = h.sent[-1]
+        assert "⚠ running commit: bbbbbbbb" in msg
+        assert "⚠ daemon restart: RESTART PENDING" in msg
+        assert "All checks passing. 2 warning(s) (⚠)." in msg
+
+    def test_warnings_never_alert_or_enter_failing_state(self, tmp_path):
+        h = _commit_harness(tmp_path, git=FakeGit(head="b" * 40), marks={
+            "logs/HEAD": DAEMON_START + timedelta(hours=1)})
+        state: dict = {"last_heartbeat_date": h.now.strftime("%Y-%m-%d")}
+        checks = wd.run_checks(h.cfg, h.probes, state)
+        outcome = wd.compose(h.cfg, h.probes, state, checks)
+        assert outcome.message is None                     # no alert, no heartbeat due
+        assert not any(c.failing for c in checks if c.key in ("commit", "restart"))
+        assert "commit" not in state["failing"] and "restart" not in state["failing"]
