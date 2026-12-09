@@ -27,7 +27,7 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- B7 Zeitzonen (PR folgt, 2026-12-09): belegt mit tests/test_sessions_timezone.py
+- B7 Zeitzonen (PR 10, 2026-12-09): belegt mit tests/test_sessions_timezone.py
   (14 von 37 Fällen schlugen auf dem UTC-Plan fehl). Sitzungen jetzt in Börsenzeit,
   Sommerwerte beibehalten (Entscheidung 2026-12-09): XETRA_PRE 08:45 / XETRA_OPEN 09:00
   Berlin; PREMARKET_SCAN 09:00, US_PRE 09:15, PEAD_OPEN 09:45, US_OPEN 10:30, MIDDAY
