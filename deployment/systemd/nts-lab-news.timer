@@ -1,0 +1,10 @@
+[Unit]
+Description=NTS D9 Finance-Lab news archive timer (every 15 min)
+
+[Timer]
+OnCalendar=*:00/15
+Persistent=false
+Unit=nts-lab-news.service
+
+[Install]
+WantedBy=timers.target

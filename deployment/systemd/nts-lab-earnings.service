@@ -1,0 +1,16 @@
+[Unit]
+Description=NTS D9 Finance-Lab daily earnings snapshot (date, time of day, consensus)
+After=network.target
+OnFailure=nts-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/trading/news-trading-system
+EnvironmentFile=%h/news-trading-system/.env
+ExecStart=/home/trading/news-trading-system/.venv/bin/python3 /home/trading/news-trading-system/scripts/finance_lab_collect.py --mode earnings
+TimeoutStartSec=10min
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

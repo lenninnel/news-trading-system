@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Daily SQLite backup for news_trading.db.
+"""Daily SQLite backup for news_trading.db (or another DB via NTS_BACKUP_SRC).
+
+Backup files are named after the source DB's stem: news_trading_<date>.db
+by default, finance_lab_<date>.db for the D9 lab DB (nts-backup-lab).
 
 Uses sqlite3.connect().backup() (online backup API) — safe during
 concurrent writes from the trading daemon. Writes a dated file to
@@ -34,6 +37,7 @@ DST_DIR = Path(
         "/home/trading/backups",
     )
 )
+PREFIX = SRC_PATH.stem  # "news_trading" unless NTS_BACKUP_SRC points elsewhere
 RETENTION_DAYS = int(os.environ.get("NTS_BACKUP_RETENTION_DAYS", "14"))
 MIN_BYTES = int(os.environ.get("NTS_BACKUP_MIN_BYTES", "1000000"))
 
@@ -66,7 +70,7 @@ def main() -> int:
     DST_DIR.mkdir(parents=True, exist_ok=True)
 
     today = date.today().isoformat()
-    dst_path = DST_DIR / f"news_trading_{today}.db"
+    dst_path = DST_DIR / f"{PREFIX}_{today}.db"
 
     _log(f"backup start src={SRC_PATH} dst={dst_path}")
 
@@ -137,7 +141,7 @@ def main() -> int:
                     [RCLONE_BIN, "delete", R2_REMOTE + "/",
                      "--s3-no-check-bucket",
                      "--min-age", f"{R2_RETENTION_DAYS}d",
-                     "--include", "news_trading_*.db"],
+                     "--include", f"{PREFIX}_*.db"],
                     capture_output=True, text=True, timeout=60,
                 )
                 if prune_result.returncode != 0:
@@ -159,9 +163,9 @@ def main() -> int:
     pruned = 0
     prune_errors = 0
     try:
-        for f in DST_DIR.glob("news_trading_*.db"):
+        for f in DST_DIR.glob(f"{PREFIX}_*.db"):
             # Parse date from filename
-            stem = f.stem.replace("news_trading_", "")
+            stem = f.stem[len(PREFIX) + 1:]
             try:
                 f_date = date.fromisoformat(stem)
             except ValueError:
