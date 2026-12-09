@@ -516,6 +516,69 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_account_snapshots_ts
                     ON account_snapshots(ts);
 
+                -- Broker reconciliation (A2, 2026-12-05).  What IBKR says
+                -- was executed, one row per execution (exec_id is IBKR's
+                -- execId / Flex IBExecID, identical in both sources).
+                -- Written by the EOD reconciliation (source='ibkr_api')
+                -- and scripts/import_flex_executions.py ('flex_import').
+                -- exec_time is UTC ISO.  Read-only reference: nothing in
+                -- trade_history is ever corrected from it.
+                CREATE TABLE IF NOT EXISTS broker_executions (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    exec_id     TEXT    NOT NULL UNIQUE,
+                    order_id    INTEGER,
+                    perm_id     INTEGER,
+                    client_id   INTEGER,
+                    ticker      TEXT    NOT NULL,
+                    side        TEXT    NOT NULL,
+                    shares      REAL    NOT NULL,
+                    price       REAL    NOT NULL,
+                    commission  REAL,
+                    exec_time   TEXT    NOT NULL,
+                    account     TEXT,
+                    source      TEXT    NOT NULL,
+                    imported_at TEXT    NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_broker_executions_time
+                    ON broker_executions(exec_time);
+
+                -- One row per reconciliation run (status ok | mismatch |
+                -- failed | skipped); the watchdog's "last run" line.
+                CREATE TABLE IF NOT EXISTS reconciliation_runs (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_date            TEXT    NOT NULL,
+                    started_at          TEXT    NOT NULL,
+                    finished_at         TEXT,
+                    status              TEXT    NOT NULL,
+                    n_events            INTEGER NOT NULL DEFAULT 0,
+                    client_id           INTEGER,
+                    executions_confirmed INTEGER NOT NULL DEFAULT 0,
+                    imported            INTEGER NOT NULL DEFAULT 0,
+                    duplicates          INTEGER NOT NULL DEFAULT 0,
+                    detail              TEXT
+                );
+
+                -- One row per discrepancy found by a run.  kind:
+                -- position_portfolio | position_history | execution.
+                -- confirmed=0 marks execution mismatches found while the
+                -- master-client setup is not confirmed (fills of other
+                -- clientIds may be invisible to the reconciliation).
+                CREATE TABLE IF NOT EXISTS reconciliation_events (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id       INTEGER,
+                    run_date     TEXT    NOT NULL,
+                    kind         TEXT    NOT NULL,
+                    ticker       TEXT    NOT NULL,
+                    side         TEXT,
+                    broker_value REAL,
+                    nts_value    REAL,
+                    confirmed    INTEGER NOT NULL DEFAULT 1,
+                    detail       TEXT,
+                    created_at   TEXT    NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reconciliation_events_date
+                    ON reconciliation_events(run_date);
+
                 -- One-row-per-migration bookkeeping table.  Intentionally
                 -- lightweight (no framework) — only the PEAD signal log
                 -- registers itself here so we can answer "was this DB
@@ -820,6 +883,17 @@ class Database:
                 VALUES (?, ?)
                 """,
                 ("20260609_benzinga_estimate_preann_snapshot",
+                 datetime.now(timezone.utc).isoformat()),
+            )
+
+            # A2: broker_executions + reconciliation_runs/_events (additive).
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations
+                    (migration_name, applied_at)
+                VALUES (?, ?)
+                """,
+                ("20261205_broker_reconciliation",
                  datetime.now(timezone.utc).isoformat()),
             )
 
@@ -1345,6 +1419,105 @@ class Database:
         with self._connect() as conn:
             row = conn.execute(sql + " ORDER BY ts DESC, id DESC LIMIT 1", params).fetchone()
             return dict(row) if row else None
+
+    # ------------------------------------------------------------------
+    # Broker reconciliation (A2, 2026-12-05) — see execution/broker_reconciliation.py
+    # ------------------------------------------------------------------
+
+    _BROKER_EXEC_COLS = (
+        "exec_id", "order_id", "perm_id", "client_id", "ticker", "side",
+        "shares", "price", "commission", "exec_time", "account", "source",
+    )
+
+    @_retry_on_locked
+    def insert_broker_executions(self, rows: "list[dict]") -> "tuple[int, int]":
+        """Store broker executions; an exec_id already present is ignored.
+
+        Returns ``(inserted, duplicates)``.  Duplicates inside ``rows``
+        count as duplicates too.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        inserted = 0
+        cols = self._BROKER_EXEC_COLS
+        sql = (
+            f"INSERT OR IGNORE INTO broker_executions ({', '.join(cols)}, imported_at) "
+            f"VALUES ({', '.join('?' * len(cols))}, ?)"
+        )
+        with self._file_lock, self._write_lock, self._connect() as conn:
+            for r in rows:
+                cur = conn.execute(sql, tuple(r.get(c) for c in cols) + (now,))
+                inserted += cur.rowcount
+        return inserted, len(rows) - inserted
+
+    def get_broker_executions_between(self, start_utc: str, end_utc: str) -> "list[dict]":
+        """broker_executions with ``start_utc <= exec_time < end_utc`` (ISO strings)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM broker_executions WHERE exec_time >= ? AND exec_time < ? "
+                "ORDER BY exec_time, id",
+                (start_utc, end_utc),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_trade_history_between(self, start_utc: str, end_utc: str) -> "list[dict]":
+        """trade_history rows with ``start_utc <= created_at < end_utc``."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, ticker, action, shares, price, created_at FROM trade_history "
+                "WHERE created_at >= ? AND created_at < ? ORDER BY id",
+                (start_utc, end_utc),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_trade_history_net_shares(self) -> "dict[str, int]":
+        """Net shares per ticker over all of trade_history (BUY − SELL)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT ticker, SUM(CASE WHEN UPPER(action) = 'BUY' THEN shares "
+                "WHEN UPPER(action) = 'SELL' THEN -shares ELSE 0 END) AS net "
+                "FROM trade_history GROUP BY ticker"
+            ).fetchall()
+            return {r["ticker"]: int(r["net"] or 0) for r in rows}
+
+    def get_portfolio_shares(self) -> "dict[str, int]":
+        """{ticker: shares} for every portfolio_positions row with shares != 0."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT ticker, shares FROM portfolio_positions WHERE shares != 0"
+            ).fetchall()
+            return {r["ticker"]: int(r["shares"]) for r in rows}
+
+    @_retry_on_locked
+    def record_reconciliation_run(self, run: dict, events: "list[dict]") -> int:
+        """Persist one reconciliation run and its events; returns the run id."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._file_lock, self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO reconciliation_runs
+                    (run_date, started_at, finished_at, status, n_events, client_id,
+                     executions_confirmed, imported, duplicates, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (run["run_date"], run["started_at"], run.get("finished_at") or now,
+                 run["status"], len(events), run.get("client_id"),
+                 1 if run.get("executions_confirmed") else 0,
+                 run.get("imported", 0), run.get("duplicates", 0), run.get("detail")),
+            )
+            run_id = cur.lastrowid
+            for e in events:
+                conn.execute(
+                    """
+                    INSERT INTO reconciliation_events
+                        (run_id, run_date, kind, ticker, side, broker_value, nts_value,
+                         confirmed, detail, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (run_id, run["run_date"], e["kind"], e["ticker"], e.get("side"),
+                     e.get("broker_value"), e.get("nts_value"),
+                     1 if e.get("confirmed", True) else 0, e.get("detail"), now),
+                )
+            return run_id
 
     @_retry_on_locked
     def set_trailing_stop(self, ticker: str, trailing_stop: "float | None") -> None:

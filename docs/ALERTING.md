@@ -67,6 +67,9 @@ use it — before, they called a non-existent `send_message` on a notifier that
 | Drawdown unlock (CLI) | **yes** (fixed) | `execution/drawdown_halt.py` | |
 | Disk < 1 GB on DB volume | **yes** | watchdog (`disk`) | |
 | DB missing / unreadable | **yes** | watchdog (`db`) | dependent checks are skipped, not faked |
+| NTS record differs from IBKR (positions, today's fills) | **yes** | daemon, EOD (`execution/broker_reconciliation.py`) | "⚠️ Broker reconciliation <date>: n mismatch(es)" with one plain line per difference; rows in `reconciliation_events`. Nothing is corrected. Execution mismatches are marked *(unconfirmed)* until the master client id is confirmed — `docs/BROKER_RECONCILIATION_2026-12-05.md` |
+| Reconciliation could not run | **yes** | daemon, EOD | "🚨 Broker reconciliation could not run" + ERROR in the log; the EOD session and its summary are not affected |
+| Reconciliation stale (> 2 US trading days) / newest run failed | ⚠ | watchdog status block (`reconciliation`) | info line with warning, never an alert |
 | Watchdog itself broken | **yes** | `nts-alert@` via `OnFailure` + daily status block | exit 2 when a due message could not be delivered; exit 1 on a traceback |
 | Ghost cleanup at startup | yes | daemon | |
 | Weekly sector correlation | yes | daemon | |
