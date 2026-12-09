@@ -631,6 +631,36 @@ class IBKRTrader:
             return result
         return self._run_in_ib_loop(_impl, timeout=15.0)
 
+    def get_executions(self) -> list[dict]:
+        """Today's executions visible to this client (``reqExecutions``) as
+        broker_executions rows — see execution/broker_reconciliation.py.
+
+        IBKR returns other clients' fills only to the Gateway's Master API
+        client ID; any other client sees just its own.
+        """
+        from execution.broker_reconciliation import executions_from_fills
+
+        def _impl() -> list[dict]:
+            return executions_from_fills(self._ib.reqExecutions())
+        return self._run_in_ib_loop(_impl, timeout=30.0)
+
+    def get_broker_positions(self) -> dict[str, float]:
+        """Fresh ``reqPositions``: {ticker: net shares} for stocks, account-wide.
+
+        Unlike :meth:`get_positions` (cached ``positions()``, int qty) this
+        asks the Gateway again and keeps zero rows out.
+        """
+        def _impl() -> dict[str, float]:
+            out: dict[str, float] = {}
+            for pos in self._ib.reqPositions():
+                if getattr(pos.contract, "secType", "STK") != "STK":
+                    continue
+                qty = float(pos.position)
+                if qty:
+                    out[pos.contract.symbol] = out.get(pos.contract.symbol, 0.0) + qty
+            return out
+        return self._run_in_ib_loop(_impl, timeout=30.0)
+
     def get_portfolio(self) -> list[dict]:
         """Return positions in the format expected by the coordinator.
 

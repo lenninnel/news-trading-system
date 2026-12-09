@@ -40,6 +40,10 @@ info   commit         checkout HEAD vs local origin/main ref (no fetch) and
                       whether the daemon was (re)started after the last
                       checkout change; a mismatch is a ⚠ warning in the
                       status block, never an alert
+info   reconciliation last NTS ↔ IBKR reconciliation run (EOD, A2) and its
+                      mismatch count; ⚠ when the last successful run is
+                      more than RECON_MAX_TRADING_DAYS (2) US trading days
+                      behind, or the newest run failed
 
 Messaging policy (few messages that mean something)
 ----------------------------------------------------
@@ -102,8 +106,11 @@ except Exception:  # pragma: no cover
     ]
 
 try:  # pragma: no cover
-    from data.market_calendar import last_us_trading_day
+    from data.market_calendar import is_us_trading_day, last_us_trading_day
 except Exception:  # pragma: no cover
+    def is_us_trading_day(d: date) -> bool:
+        return d.weekday() < 5
+
     def last_us_trading_day(d: date) -> date:
         while d.weekday() >= 5:
             d -= timedelta(days=1)
@@ -769,6 +776,64 @@ def check_commit(cfg: Config, probes: Probes) -> list[Check]:
     return out
 
 
+# A reconciliation run older than this many US trading days is a ⚠.
+RECON_MAX_TRADING_DAYS = 2
+
+
+def check_reconciliation(cfg: Config, conn: sqlite3.Connection, now: datetime) -> Check:
+    """Status line for the daily broker reconciliation (reconciliation_runs).
+
+    "Last successful run" is the newest run with status ok / mismatch.  Its
+    age is counted in US trading days up to the last day whose EOD should
+    be done (same anchor as the OHLC check, 23:00 UTC).
+    """
+    label = "reconciliation"
+    try:
+        last = conn.execute(
+            "SELECT run_date, status, n_events, detail FROM reconciliation_runs "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        ok = conn.execute(
+            "SELECT run_date, n_events FROM reconciliation_runs "
+            "WHERE status IN ('ok', 'mismatch') ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except sqlite3.Error as exc:
+        if "no such table" in str(exc):
+            # Daemon not yet on A2 — the "running commit"/restart lines
+            # already say so; no extra warning.
+            return Check("reconciliation", label, "info", None,
+                         "no reconciliation table yet (daemon not on A2)")
+        return Check("reconciliation", label, "info", None, f"unreadable: {exc}", warn=True)
+    if ok is None:
+        detail = "never ran successfully"
+        if last is not None:
+            detail += f" — last run {last[0]} {str(last[1]).upper()}: {last[3] or ''}".rstrip(": ")
+        return Check("reconciliation", label, "info", None, detail, warn=True)
+
+    expected = expected_ohlc_date(cfg, now)
+    try:
+        ok_day = date.fromisoformat(ok[0])
+    except ValueError:
+        return Check("reconciliation", label, "info", None,
+                     f"last run has an unreadable date {ok[0]!r}", warn=True)
+    behind = 0
+    d = ok_day + timedelta(days=1)
+    while d <= expected:
+        if is_us_trading_day(d):
+            behind += 1
+        d += timedelta(days=1)
+
+    detail = f"last run {ok[0]}, {ok[1]} mismatch(es)"
+    warn = False
+    if last is not None and last[1] == "failed":
+        detail += f"; newest run {last[0]} FAILED: {last[3] or '?'}"
+        warn = True
+    if behind > RECON_MAX_TRADING_DAYS:
+        detail += f" — {behind} US trading days without a run (limit {RECON_MAX_TRADING_DAYS})"
+        warn = True
+    return Check("reconciliation", label, "info", None, detail[:300], warn=warn)
+
+
 def info_checks(cfg: Config, conn: sqlite3.Connection | None,
                 now: "datetime | None" = None) -> list[Check]:
     out: list[Check] = []
@@ -815,6 +880,8 @@ def info_checks(cfg: Config, conn: sqlite3.Connection | None,
             out.append(Check("positions", "open positions", "info", None, str(n)))
         except sqlite3.Error as exc:
             out.append(Check("positions", "open positions", "info", None, f"unreadable: {exc}"))
+        if now is not None:
+            out.append(check_reconciliation(cfg, conn, now))
     return out
 
 

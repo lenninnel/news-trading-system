@@ -953,6 +953,81 @@ class TestRestartSameSecondAsPull:
         assert props["ActiveEnterTimestamp"].endswith("55.973577 UTC")
 
 
+def _recon_runs(db: Path, runs):
+    """reconciliation_runs as the daemon creates it (storage/database.py)."""
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS reconciliation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "run_date TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, "
+        "n_events INTEGER NOT NULL DEFAULT 0, client_id INTEGER, "
+        "executions_confirmed INTEGER NOT NULL DEFAULT 0, imported INTEGER NOT NULL DEFAULT 0, "
+        "duplicates INTEGER NOT NULL DEFAULT 0, detail TEXT)"
+    )
+    for run_date, status, n, detail in runs:
+        conn.execute(
+            "INSERT INTO reconciliation_runs (run_date, started_at, status, n_events, detail) "
+            "VALUES (?, ?, ?, ?, ?)", (run_date, run_date + "T22:50:00+00:00", status, n, detail))
+    conn.commit()
+    conn.close()
+
+
+class TestReconciliationLine:
+    """Status line for the A2 broker reconciliation.  TUE_1030 → the last
+    US trading day whose EOD should be done is Mon 2026-08-31."""
+
+    def _line(self, h):
+        conn = sqlite3.connect(h.db)
+        try:
+            return wd.check_reconciliation(h.cfg, conn, h.now)
+        finally:
+            conn.close()
+
+    def test_no_table_is_plain_info(self, tmp_path):
+        c = self._line(Harness(tmp_path))
+        assert not c.warn and "no reconciliation table yet" in c.detail
+
+    def test_recent_run_shows_date_and_count(self, tmp_path):
+        h = Harness(tmp_path)
+        _recon_runs(h.db, [("2026-08-31", "mismatch", 2, None)])
+        c = self._line(h)
+        assert c.kind == "info" and not c.warn
+        assert c.detail == "last run 2026-08-31, 2 mismatch(es)"
+
+    def test_two_trading_days_behind_is_still_fine(self, tmp_path):
+        h = Harness(tmp_path)
+        _recon_runs(h.db, [("2026-08-27", "ok", 0, None)])      # Thu; Fri 28 + Mon 31 missing
+        assert not self._line(h).warn
+
+    def test_three_trading_days_behind_warns(self, tmp_path):
+        h = Harness(tmp_path)
+        _recon_runs(h.db, [("2026-08-26", "ok", 0, None)])      # Wed; Thu, Fri, Mon missing
+        c = self._line(h)
+        assert c.warn and "3 US trading days without a run (limit 2)" in c.detail
+
+    def test_newest_run_failed_warns_and_names_last_success(self, tmp_path):
+        h = Harness(tmp_path)
+        _recon_runs(h.db, [("2026-08-28", "ok", 0, None),
+                           ("2026-08-31", "failed", 0, "ConnectionError: gateway down")])
+        c = self._line(h)
+        assert c.warn
+        assert c.detail.startswith("last run 2026-08-28, 0 mismatch(es); newest run 2026-08-31 FAILED")
+        assert "gateway down" in c.detail
+
+    def test_never_successful_warns(self, tmp_path):
+        h = Harness(tmp_path)
+        _recon_runs(h.db, [("2026-08-31", "failed", 0, "boom")])
+        c = self._line(h)
+        assert c.warn and "never ran successfully" in c.detail and "FAILED" in c.detail
+
+    def test_line_appears_in_status_block(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+        monkeypatch.setenv("TELEGRAM_CHAT_ID", "c")
+        h = Harness(tmp_path, sessions=[("XETRA_PRE", "2026-09-01"), ("XETRA_OPEN", "2026-09-01")])
+        _recon_runs(h.db, [("2026-08-31", "ok", 0, None)])
+        wd.main(["--heartbeat"], probes=h.probes, cfg=h.cfg, sender=h.sender)
+        assert "· reconciliation: last run 2026-08-31, 0 mismatch(es)" in h.sent[-1]
+
+
 class TestCommitInStatusBlock:
     def test_status_block_shows_both_lines_and_counts_warnings(self, tmp_path, monkeypatch):
         monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
