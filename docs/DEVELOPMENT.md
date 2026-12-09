@@ -110,6 +110,7 @@ source .venv/bin/activate
 
 # 3. Install all dependencies
 pip install -r requirements.txt
+pip install --no-deps -r requirements-alpaca.txt  # Alpaca SDK, see file header
 
 # 4. Copy .env and add your keys
 cp .env.example .env   # (or create manually)
