@@ -24,11 +24,15 @@ filelock
 msgpack
 
 # ── Broker / execution ──────────────────────────────────────────────────────
-alpaca-trade-api>=3.2.0
+# alpaca-trade-api is NOT listed here: it pins websockets<11, urllib3<2,
+# msgpack==1.0.3 and PyYAML==6.0.1, which conflict with yfinance (websockets>=13)
+# and the rest of this file. It only needs the REST API, which works fine with
+# the newer versions, so it lives in requirements-alpaca.txt and is installed
+# with --no-deps:
+#   pip install -r requirements.txt
+#   pip install --no-deps -r requirements-alpaca.txt
 alpha_vantage==2.3.1
-# websockets>=13.0 required by yfinance; alpaca-trade-api declares <11 but
-# works fine with the REST API at >=13 (no streaming used)
-websockets>=13.0
+websockets>=13.0  # required by yfinance
 
 # ── Macro data ───────────────────────────────────────────────────────────────
 fredapi

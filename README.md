@@ -40,6 +40,7 @@ cd news-trading-system
 
 ```bash
 pip install -r requirements.txt
+pip install --no-deps -r requirements-alpaca.txt  # Alpaca SDK, see file header
 ```
 
 > Requires **Python 3.9+**. Using a virtual environment is recommended.
