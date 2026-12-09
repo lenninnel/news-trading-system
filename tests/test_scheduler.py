@@ -34,10 +34,11 @@ def scheduler():
 
 class TestNextRunTime:
     def test_before_first_run_returns_xetra_pre(self, scheduler):
-        """Monday 05:00 UTC → next run is XETRA_PRE at 06:45."""
+        """Monday 05:00 UTC → next run is XETRA_PRE at 08:45 Berlin.
+        2026-03-16 Berlin is still on CET (UTC+1) → 07:45 UTC."""
         monday_5am = datetime(2026, 3, 16, 5, 0, 0, tzinfo=timezone.utc)
         nrt = scheduler.next_run_time(after=monday_5am)
-        assert nrt.hour == 6
+        assert nrt.hour == 7
         assert nrt.minute == 45
         assert nrt.day == 16
 
@@ -56,16 +57,19 @@ class TestNextRunTime:
         assert nrt.minute == 45
 
     def test_after_last_run_returns_next_day(self, scheduler):
-        """Monday 23:00 UTC → next run is Tuesday XETRA_PRE 06:45."""
+        """Monday 23:00 UTC → next run is Tuesday XETRA_PRE 08:45 CET (07:45 UTC)."""
         monday_late = datetime(2026, 3, 16, 23, 0, 0, tzinfo=timezone.utc)
         nrt = scheduler.next_run_time(after=monday_late)
         assert nrt.weekday() == 1  # Tuesday
-        assert nrt.hour == 6
+        assert nrt.hour == 7
         assert nrt.minute == 45
 
     def test_all_eight_runs_fire_on_weekday(self, scheduler):
         """Starting from Monday 00:00, iterating should hit all 8 run times
-        (7 session runs + the D9 PREMARKET_SCAN at 13:00)."""
+        (7 session runs + the D9 PREMARKET_SCAN at 13:00).
+
+        2026-03-16 sits in the March gap week: New York is already on EDT
+        (UTC-4, since 08.03.), Berlin still on CET (UTC+1, until 29.03.)."""
         t = datetime(2026, 3, 16, 0, 0, 0, tzinfo=timezone.utc)
         run_hours = []
         for _ in range(8):
@@ -73,7 +77,7 @@ class TestNextRunTime:
             run_hours.append((t.hour, t.minute))
             t = t.replace(second=1)
         assert run_hours == [
-            (6, 45), (7, 0), (13, 0), (13, 15), (13, 45),
+            (7, 45), (8, 0), (13, 0), (13, 15), (13, 45),
             (14, 30), (18, 0), (22, 45),
         ]
 
@@ -101,11 +105,11 @@ class TestWeekendSkip:
         assert nrt.minute == 0
 
     def test_sunday_after_weekly_skips_to_monday(self, scheduler):
-        """Sunday 18:00 UTC → next run is Monday XETRA_PRE at 06:45."""
+        """Sunday 18:00 UTC → next run is Monday XETRA_PRE at 08:45 CET (07:45 UTC)."""
         sunday = datetime(2026, 3, 22, 18, 0, 0, tzinfo=timezone.utc)
         nrt = scheduler.next_run_time(after=sunday)
         assert nrt.weekday() == 0
-        assert nrt.hour == 6
+        assert nrt.hour == 7
         assert nrt.minute == 45
 
 
@@ -123,8 +127,13 @@ class TestCurrentSession:
         dt = datetime(2026, 3, 16, 5, 0, 0, tzinfo=timezone.utc)
         assert self._session_at(scheduler, dt) == "CLOSED"
 
-    def test_xetra_pre_session(self, scheduler):
+    def test_before_xetra_pre_is_closed(self, scheduler):
+        # 06:50 UTC = 07:50 CET: XETRA_PRE (08:45 Berlin) has not started.
         dt = datetime(2026, 3, 16, 6, 50, 0, tzinfo=timezone.utc)
+        assert self._session_at(scheduler, dt) == "CLOSED"
+
+    def test_xetra_pre_session(self, scheduler):
+        dt = datetime(2026, 3, 16, 7, 50, 0, tzinfo=timezone.utc)
         assert self._session_at(scheduler, dt) == "XETRA_PRE"
 
     def test_xetra_session(self, scheduler):
@@ -521,11 +530,12 @@ class TestHolidayCalendar:
                 datetime(2026, 9, 7, hour, minute, tzinfo=timezone.utc)) is None
 
     def test_early_close_skips_midday_only(self, scheduler):
-        # Friday after Thanksgiving 2026: 18:00 UTC = 13:00 ET = the close.
-        assert scheduler._run_for_time(datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)) is None
-        assert scheduler._run_for_time(datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc))["name"] == "US_OPEN"
+        # Friday after Thanksgiving 2026 (EST): MIDDAY 14:00 ET = 19:00 UTC,
+        # after the 13:00 ET close; US_OPEN 10:30 ET = 15:30 UTC.
+        assert scheduler._run_for_time(datetime(2026, 11, 27, 19, 0, tzinfo=timezone.utc)) is None
+        assert scheduler._run_for_time(datetime(2026, 11, 27, 15, 30, tzinfo=timezone.utc))["name"] == "US_OPEN"
         assert scheduler._run_for_time(datetime(2026, 11, 27, 22, 45, tzinfo=timezone.utc))["name"] == "EOD"
-        nrt = scheduler.next_run_time(after=datetime(2026, 11, 27, 14, 31, tzinfo=timezone.utc))
+        nrt = scheduler.next_run_time(after=datetime(2026, 11, 27, 15, 31, tzinfo=timezone.utc))
         assert nrt == datetime(2026, 11, 27, 22, 45, tzinfo=timezone.utc)
 
     def test_startup_session_on_labor_day_is_xetra_not_us(self, scheduler):

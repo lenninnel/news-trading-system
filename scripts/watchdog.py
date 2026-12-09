@@ -91,19 +91,34 @@ from notifications.telegram_plain import credentials_from_env, send_plain_text  
 log = logging.getLogger("nts.watchdog")
 
 # --- schedule / calendar: repo modules are stdlib-only; fall back if absent ---
+# Session hour/minute are exchange-local (B7, 2026-12-09): New York for
+# US, Berlin for XETRA, EOD on UTC.  session_time_utc() turns them into
+# the UTC instant; the fallback mirrors config/sessions.py.
 try:  # pragma: no cover - exercised implicitly
     from config.sessions import SCHEDULE as _SCHEDULE
+    from config.sessions import session_time_utc
 except Exception:  # pragma: no cover
+    from zoneinfo import ZoneInfo
+
     _SCHEDULE = [
-        {"name": "XETRA_PRE", "hour": 6, "minute": 45, "market": "XETRA"},
-        {"name": "XETRA_OPEN", "hour": 7, "minute": 0, "market": "XETRA"},
-        {"name": "PREMARKET_SCAN", "hour": 13, "minute": 0, "market": "US"},
-        {"name": "US_PRE", "hour": 13, "minute": 15, "market": "US"},
-        {"name": "PEAD_OPEN", "hour": 13, "minute": 45, "market": "US"},
-        {"name": "US_OPEN", "hour": 14, "minute": 30, "market": "US"},
-        {"name": "MIDDAY", "hour": 18, "minute": 0, "market": "US"},
-        {"name": "EOD", "hour": 22, "minute": 45, "market": "US", "after_close": True},
+        {"name": "XETRA_PRE", "hour": 8, "minute": 45, "market": "XETRA"},
+        {"name": "XETRA_OPEN", "hour": 9, "minute": 0, "market": "XETRA"},
+        {"name": "PREMARKET_SCAN", "hour": 9, "minute": 0, "market": "US"},
+        {"name": "US_PRE", "hour": 9, "minute": 15, "market": "US"},
+        {"name": "PEAD_OPEN", "hour": 9, "minute": 45, "market": "US"},
+        {"name": "US_OPEN", "hour": 10, "minute": 30, "market": "US"},
+        {"name": "MIDDAY", "hour": 14, "minute": 0, "market": "US"},
+        {"name": "EOD", "hour": 22, "minute": 45, "market": "US", "tz": "UTC",
+         "after_close": True},
     ]
+
+    def session_time_utc(entry: dict, day: date) -> datetime:
+        key = entry.get("tz") or (
+            "Europe/Berlin" if (entry.get("market") or "US").upper() == "XETRA"
+            else "America/New_York")
+        return datetime(day.year, day.month, day.day, int(entry["hour"]),
+                        int(entry["minute"]), tzinfo=ZoneInfo(key)
+                        ).astimezone(timezone.utc)
 
 try:  # pragma: no cover
     from data.market_calendar import is_us_trading_day, last_us_trading_day
@@ -505,8 +520,7 @@ def _due_sessions(cfg: Config, now: datetime) -> list[tuple[str, datetime]]:
             continue
         if not session_runs_on(entry, now.date())[0]:
             continue
-        at = now.replace(hour=int(entry["hour"]), minute=int(entry["minute"]),
-                         second=0, microsecond=0)
+        at = session_time_utc(entry, now.date()).astimezone(now.tzinfo)
         if now >= at + timedelta(minutes=cfg.session_grace_min):
             due.append((name, at))
     return due

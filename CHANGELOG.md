@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-09 — Sessions on exchange time (B7)
+
+- **Problem (audit B9)**: `config/sessions.py` stored every session in UTC, so each one moved by an exchange hour at every DST switch. US_OPEN 14:30 UTC was 10:30 New York in summer but 09:30 in winter (the opening auction); PEAD_OPEN 13:45 UTC was 09:45 vs. 08:45 (before the open); XETRA_OPEN 07:00 UTC was 09:00 Berlin in summer but 08:00 in winter. Shown by `tests/test_sessions_timezone.py` (14 of 37 cases fail on the old schedule).
+- **Fix**: `hour`/`minute` are exchange-local. `session_tz(entry)` = explicit `tz`, else `MARKET_TZ` (US → America/New_York, XETRA → Europe/Berlin); `session_time_utc` converts, `session_fires_at` matches a UTC instant. Values = the summer times NTS ran on June–November 2026 (decision Lenni 2026-12-09): XETRA_PRE 08:45 / XETRA_OPEN 09:00 Berlin; PREMARKET_SCAN 09:00, US_PRE 09:15, PEAD_OPEN 09:45, US_OPEN 10:30, MIDDAY 14:00 New York. **EOD stays 22:45 UTC** (`tz="UTC"`), chained to the 22:30 UTC `nts-ohlc-ingest.timer`.
+- **Consumers**: `DailyScheduler.next_run_time` / `current_session` / `_run_for_time` and the watchdog's `_due_sessions` no longer read `hour`/`minute` as UTC; `_WINDOW_START` removed (the window opens with the first session). API and MCP already used `next/last_session_run`. Watchdog fallback schedule mirrors the new one.
+- **Effect in winter (from deploy until 08.03.2027)**: all US sessions except EOD fire one hour later in UTC (US_OPEN 15:30 UTC = 16:30 Berlin); XETRA sessions 07:45/08:00 UTC. In the March/October gap weeks each market follows its own clock.
+
 ### 2026-12-01 — No hardcoded account balance (fix/no-hardcoded-balance)
 
 - **Incident 2026-10-12**: a failed IBKR balance query made `DailyScheduler._fetch_session_account_balance` fall back to `_configured_account_balance()`, which read a config key that never existed (`trading.balance`; the file had `account.balance`) and therefore always returned the literal 98,412 — eleven risk calculations were sized on it while the account stood near $270k. The EOD summary used the same literal as portfolio base every day.
