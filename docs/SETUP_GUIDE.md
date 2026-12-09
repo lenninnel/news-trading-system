@@ -45,6 +45,7 @@ source .venv/bin/activate
 
 # Install all dependencies
 pip3 install -r requirements.txt
+pip3 install --no-deps -r requirements-alpaca.txt  # Alpaca SDK, see file header
 ```
 
 ---
@@ -187,6 +188,7 @@ Virtual environment is not active or dependencies not installed:
 ```bash
 source .venv/bin/activate
 pip3 install -r requirements.txt
+pip3 install --no-deps -r requirements-alpaca.txt  # Alpaca SDK, see file header
 ```
 
 ### "NEWSAPI_KEY not set" or "ANTHROPIC_API_KEY not set"

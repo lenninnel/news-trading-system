@@ -1,0 +1,9 @@
+# Alpaca SDK — install WITHOUT its dependencies:
+#   pip install --no-deps -r requirements-alpaca.txt
+#
+# alpaca-trade-api 3.2.0 (last release) pins websockets<11, urllib3<2,
+# msgpack==1.0.3 and PyYAML==6.0.1. Those clash with yfinance (websockets>=13)
+# and the rest of requirements.txt, so a plain `pip install` cannot resolve.
+# We only use alpaca_trade_api.REST, which runs fine on the newer versions
+# that requirements.txt installs.
+alpaca-trade-api==3.2.0

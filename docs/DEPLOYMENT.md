@@ -240,6 +240,7 @@ To trigger manually: **Manual Deploy → Deploy latest commit**.
 ```bash
 # Install dependencies
 pip install -r requirements.txt
+pip install --no-deps -r requirements-alpaca.txt  # Alpaca SDK, see file header
 
 # Copy env template
 cp .env.docker .env

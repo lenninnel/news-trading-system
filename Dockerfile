@@ -8,12 +8,11 @@ FROM python:3.11-slim AS builder
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libpq-dev \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt .
-# alpaca-trade-api declares websockets<11 but only uses REST; yfinance needs >=13.
-# Two-step install: everything first (sets websockets>=13), then alpaca --no-deps.
-RUN grep -v '^alpaca-trade-api' requirements.txt > /tmp/req_no_alpaca.txt \
-    && pip install --prefix=/install --no-cache-dir -r /tmp/req_no_alpaca.txt \
-    && pip install --prefix=/install --no-cache-dir --no-deps alpaca-trade-api==3.2.0
+COPY requirements.txt requirements-alpaca.txt ./
+# alpaca-trade-api pins old websockets/urllib3/msgpack/PyYAML that clash with
+# requirements.txt; it is installed separately with --no-deps (REST only).
+RUN pip install --prefix=/install --no-cache-dir -r requirements.txt \
+    && pip install --prefix=/install --no-cache-dir --no-deps -r requirements-alpaca.txt
 
 # ── Stage 2: Runtime ─────────────────────────────────────────────
 FROM python:3.11-slim AS runtime
