@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### 2026-12-09 — Finance-Lab data collection (D9)
+### 2026-12-09 — Finance-Lab data collection (D9, PR 12)
 
 - **What**: `scripts/finance_lab_collect.py`, data for the Finance Lab only. Nothing in the signal / risk / execution path reads it; the script imports nothing from the trading path and writes only its own SQLite file `/home/trading/trading-data/finance_lab.db` (`FINANCE_LAB_DB`).
 - **Universe** (decision Lenni 2026-12-09): `config/finance_lab_universe.csv`, frozen 2026-12-09: S&P 100 (101 incl. GOOG/GOOGL, Wikipedia table as of 2026-09-21) + NTS names outside it (16: VRT, the nine US PEAD names, the six EU PEAD names) = 117. Never updated automatically.

@@ -34,7 +34,7 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- D9 Datensammlung (PR folgt, 2026-12-09): scripts/finance_lab_collect.py, eigene DB
+- D9 Datensammlung (PR 12, 2026-12-09): scripts/finance_lab_collect.py, eigene DB
   trading-data/finance_lab.db, nichts im Trading-Pfad liest sie. Universum eingefroren
   2026-12-09 in config/finance_lab_universe.csv (S&P 100 + NTS-Namen, 117 Titel;
   Entscheidung 2026-12-09).
