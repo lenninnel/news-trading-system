@@ -1,7 +1,7 @@
 """
 D9: Pre-market scanner — expand US session universe beyond core watchlist.
 
-Runs once daily at 13:00 UTC (before US_PRE at 13:15). Filters the S&P 500
+Runs once daily at 09:00 New York (before US_PRE at 09:15). Filters the S&P 500
 universe down to 20-30 high-opportunity candidates based on:
 
   1. Liquidity          (avg_volume > 500k shares)

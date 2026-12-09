@@ -65,9 +65,9 @@ def test_weekend_runs_nothing():
 
 
 @pytest.mark.parametrize("early", [
-    date(2026, 11, 27),  # Friday after Thanksgiving (EST: 18:00 UTC = 13:00 ET, at the close)
+    date(2026, 11, 27),  # Friday after Thanksgiving (MIDDAY 14:00 ET, after the 13:00 close)
     date(2026, 12, 24),  # Christmas Eve (EST)
-    date(2025, 7, 3),    # July 3 (EDT: 18:00 UTC = 14:00 ET, after the close)
+    date(2025, 7, 3),    # July 3 (EDT)
 ])
 def test_early_close_day_skips_only_midday(early):
     names = _names(early)
@@ -111,7 +111,9 @@ def test_next_session_on_saturday_names_the_real_next_day():
 
 
 def test_next_session_skips_midday_on_early_close_day():
-    entry, at = next_session_run(datetime(2026, 11, 27, 14, 31, tzinfo=timezone.utc))
+    # 15:31 UTC = 10:31 EST, just after US_OPEN; MIDDAY (14:00 ET) is past
+    # the 13:00 ET early close, so EOD is next.
+    entry, at = next_session_run(datetime(2026, 11, 27, 15, 31, tzinfo=timezone.utc))
     assert (entry["name"], at.hour) == ("EOD", 22)
 
 

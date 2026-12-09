@@ -292,11 +292,15 @@ _XETRA_TICKERS: list[str] = []
 #   "execution" — validate yesterday's EOD signals, execute if conditions hold
 #   "monitor"   — lightweight position check only, no new signals
 #
-# Schedule: 8 runs per weekday, all times UTC.
-# Times come from config/sessions.py (single source of truth shared
-# with api/main.py); per-session metadata stays here.
+# Schedule: 8 runs per weekday, times in exchange time (New York for US,
+# Berlin for XETRA, EOD on UTC) — B7, 2026-12-09.  Times come from
+# config/sessions.py (single source of truth shared with api/main.py);
+# per-session metadata stays here.  Never read run["hour"]/run["minute"]
+# as a UTC clock time: use _session_time_utc(run, day).
 from config.sessions import SCHEDULE as _BASE_SCHEDULE
+from config.sessions import session_fires_at as _session_fires_at
 from config.sessions import session_runs_on as _session_runs_on
+from config.sessions import session_time_utc as _session_time_utc
 
 _SESSION_METADATA = {
     "XETRA_PRE":      {"tickers": _XETRA_TICKERS, "workers": 2, "eod": False, "session_type": "pre_signal"},
@@ -328,9 +332,9 @@ WEEKLY_JOBS: list[dict] = [
     },
 ]
 
-# Trading window (UTC)
-_WINDOW_START = (6, 45)   # 06:45 (XETRA_PRE)
-_WINDOW_END   = (23, 0)   # 23:00 (EOD at 22:45 must still count as open)
+# End of the trading window (UTC).  The start is the first session of the
+# day (XETRA_PRE, 08:45 Berlin), which moves in UTC with DST.
+_WINDOW_END   = (23, 0)   # 23:00 (EOD at 22:45 UTC must still count as open)
 
 
 def _runner_id() -> str:
@@ -378,9 +382,10 @@ class DailyScheduler:
     """
     Daemon that sleeps between the daily trading runs (weekdays, UTC).
 
-    Runs: XETRA_PRE (06:45), XETRA_OPEN (07:00), PREMARKET_SCAN (13:00),
-          US_PRE (13:15), PEAD_OPEN (13:45), US_OPEN (14:30), MIDDAY (18:00),
-          EOD (22:45, after the 22:30 daily_ohlc ingest).
+    Runs (exchange time, config/sessions.py): XETRA_PRE (08:45 Berlin),
+          XETRA_OPEN (09:00 Berlin), PREMARKET_SCAN (09:00 New York),
+          US_PRE (09:15), PEAD_OPEN (09:45), US_OPEN (10:30), MIDDAY (14:00),
+          EOD (22:45 UTC, after the 22:30 UTC daily_ohlc ingest).
 
     Calendar (config/sessions.py, since 2026-09-23): US sessions exist only
     on US trading days (data/market_calendar.py) and, except EOD, only
@@ -847,7 +852,7 @@ class DailyScheduler:
             for run in SCHEDULE:
                 if not _session_runs_on(run, day.date())[0]:
                     continue
-                t = day.replace(hour=run["hour"], minute=run["minute"])
+                t = _session_time_utc(run, day.date())
                 if t > now:
                     candidates.append(t)
             for job in WEEKLY_JOBS:
@@ -870,17 +875,16 @@ class DailyScheduler:
             return "CLOSED"
 
         now_min = now.hour * 60 + now.minute
-        start_min = _WINDOW_START[0] * 60 + _WINDOW_START[1]
-        end_min   = _WINDOW_END[0] * 60 + _WINDOW_END[1]
-
-        if now_min < start_min or now_min >= end_min:
+        end_min = _WINDOW_END[0] * 60 + _WINDOW_END[1]
+        if now_min >= end_min:
             return "CLOSED"
 
+        # Before the day's first session nothing has started -> CLOSED.
         session = "CLOSED"
         for run in SCHEDULE:
             if not _session_runs_on(run, now.date())[0]:
                 continue   # US holiday / early-close casualty (config/sessions.py)
-            if now_min >= run["hour"] * 60 + run["minute"]:
+            if now >= _session_time_utc(run, now.date()):
                 session = run["name"]
         return session
 
@@ -1083,8 +1087,8 @@ class DailyScheduler:
         # Daily runs only fire on days the session exists on (weekday,
         # and for US sessions a US trading day before the NY close).
         for run in SCHEDULE:
-            if dt.hour == run["hour"] and dt.minute == run["minute"]:
-                if _session_runs_on(run, dt.date())[0]:
+            if _session_fires_at(run, dt):
+                if _session_runs_on(run, dt.astimezone(timezone.utc).date())[0]:
                     return run
         # Weekly jobs are weekday-specific
         for job in WEEKLY_JOBS:
