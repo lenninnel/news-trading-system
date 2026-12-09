@@ -1,0 +1,12 @@
+[Unit]
+Description=NTS D9 Finance-Lab earnings snapshot timer (daily 11:30 UTC)
+
+[Timer]
+# Before US pre-market announcements (BMO ~11:00-12:30 UTC in winter is
+# possible; the snapshot is "consensus as of this morning").
+OnCalendar=*-*-* 11:30:00 UTC
+Persistent=true
+Unit=nts-lab-earnings.service
+
+[Install]
+WantedBy=timers.target

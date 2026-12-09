@@ -1,0 +1,17 @@
+[Unit]
+Description=NTS D9 Finance-Lab DB daily backup (local + R2)
+After=network.target
+OnFailure=nts-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/trading/news-trading-system
+Environment=NTS_BACKUP_SRC=/home/trading/trading-data/finance_lab.db
+Environment=NTS_BACKUP_MIN_BYTES=10000
+Environment=NTS_BACKUP_RETENTION_DAYS=7
+ExecStart=/home/trading/news-trading-system/.venv/bin/python3 /home/trading/news-trading-system/scripts/backup_db.py
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

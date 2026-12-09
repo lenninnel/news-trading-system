@@ -23,6 +23,12 @@ ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-pre
 ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-preann-estimates.timer ~/.config/systemd/user/'
 ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-preann-estimates.timer'
 
+# D9 Finance Lab: news archive (15 min), earnings snapshot (11:30 UTC), lab DB backup (03:30 UTC)
+ssh trading-vps 'cd ~/news-trading-system && cp deployment/systemd/nts-lab-news.{service,timer} deployment/systemd/nts-lab-earnings.{service,timer} deployment/systemd/nts-backup-lab.{service,timer} ~/.config/systemd/user/'
+ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-lab-news.timer nts-lab-earnings.timer nts-backup-lab.timer'
+ssh trading-vps 'systemctl --user start nts-lab-earnings.service nts-lab-news.service'   # first run by hand
+ssh trading-vps 'sqlite3 -readonly ~/trading-data/finance_lab.db "SELECT mode, source, status, calls, call_errors, rows_new, finished_at FROM run_log ORDER BY id DESC LIMIT 6"'
+
 # nts-alert@ (OnFailure → Telegram, user scope) + nts-watchdog (absence alerting)
 ssh trading-vps 'cd ~/news-trading-system && cp deployment/systemd/nts-alert@.service deployment/systemd/nts-watchdog.service deployment/systemd/nts-watchdog.timer ~/.config/systemd/user/'
 ssh trading-vps 'cd ~/news-trading-system && mkdir -p ~/.config/systemd/user/nts-trading.service.d && cp deployment/systemd/nts-trading.service.d/10-alerting.conf ~/.config/systemd/user/nts-trading.service.d/'

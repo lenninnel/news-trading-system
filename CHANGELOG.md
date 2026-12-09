@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-09 — Finance-Lab data collection (D9)
+
+- **What**: `scripts/finance_lab_collect.py`, data for the Finance Lab only. Nothing in the signal / risk / execution path reads it; the script imports nothing from the trading path and writes only its own SQLite file `/home/trading/trading-data/finance_lab.db` (`FINANCE_LAB_DB`).
+- **Universe** (decision Lenni 2026-12-09): `config/finance_lab_universe.csv`, frozen 2026-12-09: S&P 100 (101 incl. GOOG/GOOGL, Wikipedia table as of 2026-09-21) + NTS names outside it (16: VRT, the nine US PEAD names, the six EU PEAD names) = 117. Never updated automatically.
+- **News archive (`--mode news`, `nts-lab-news.timer` every 15 min)**: Finnhub company-news per ticker (US only, header auth, ≤55 calls/min), Yahoo Finance RSS per ticker, Polygon `/v2/reference/news` (one global call, filtered to the universe; skipped without `POLYGON_API_KEY`). Sources run in parallel threads. NewsAPI is deliberately not used (its 100/day budget belongs to the trading path). `news_items` stores source, provider id, source publication time (`published_at`, NULL when absent, raw value in `published_raw`), our receive time (`received_at`), publisher, URL, headline, body (summary/description as delivered, free sources give no full text) and the raw JSON. Key `(source, source_item_id, content_hash)`: first sighting is kept, a later edit by the source becomes a new row. `news_tickers` links articles to tickers with first-seen time.
+- **Earnings snapshots (`--mode earnings`, `nts-lab-earnings.timer` daily 11:30 UTC)**: Finnhub earnings calendar T−3 … T+60 in weekly chunks; one row per (snapshot day, source, ticker, report date) with time of day (bmo/amc/dmh/unknown), fiscal year/quarter, EPS and revenue consensus, actuals when present, raw JSON.
+- **Append-only**: triggers reject UPDATE/DELETE on all four tables (`news_items`, `news_tickers`, `earnings_snapshots`, `run_log`). `run_log` records every run per source (calls, errors, rows seen/new, status).
+- **Failure handling**: per-ticker errors are soft; exit 1 (→ `nts-alert@`) only when every active source fails or the DB cannot be opened.
+- **Backup**: `scripts/backup_db.py` names and prunes backups after the source DB's stem (default unchanged: `news_trading_*`); new `nts-backup-lab.{service,timer}` (03:30 UTC, 7 days) backs up `finance_lab.db`.
+
 ### 2026-12-09 — Sessions on exchange time (B7)
 
 - **Problem (audit B9)**: `config/sessions.py` stored every session in UTC, so each one moved by an exchange hour at every DST switch. US_OPEN 14:30 UTC was 10:30 New York in summer but 09:30 in winter (the opening auction); PEAD_OPEN 13:45 UTC was 09:45 vs. 08:45 (before the open); XETRA_OPEN 07:00 UTC was 09:00 Berlin in summer but 08:00 in winter. Shown by `tests/test_sessions_timezone.py` (14 of 37 cases fail on the old schedule).

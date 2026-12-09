@@ -1,0 +1,123 @@
+# D9 Finance-Lab-Universum, EINGEFROREN am 2026-12-09 (Entscheidung Lenni: S&P 100 + NTS-Namen).
+# Nie automatisch aendern; Indexaenderungen nach dem Stichtag werden NICHT nachgezogen.
+# sp100: S&P-100-Bestand laut Wikipedia 'S&P 100' (Tabelle 'as of 2026-09-21', 101 Zeilen inkl. GOOG+GOOGL),
+#        Namen/Sektor aus github.com/datasets/s-and-p-500-companies (Stand 2026-12-04).
+# nts_watchlist / nts_pead: NTS-Namen ausserhalb des S&P 100 (config/watchlist.yaml, PEAD_TICKERS).
+ticker,group,name,sector
+AAPL,sp100,Apple Inc.,Information Technology
+ABBV,sp100,AbbVie,Health Care
+ABT,sp100,Abbott Laboratories,Health Care
+ACN,sp100,Accenture,Information Technology
+ADBE,sp100,Adobe Inc.,Information Technology
+AMAT,sp100,Applied Materials,Information Technology
+AMD,sp100,Advanced Micro Devices,Information Technology
+AMGN,sp100,Amgen,Health Care
+AMT,sp100,American Tower,Real Estate
+AMZN,sp100,Amazon,Consumer Discretionary
+ANET,sp100,Arista Networks,Information Technology
+AVGO,sp100,Broadcom,Information Technology
+AXP,sp100,American Express,Financials
+BA,sp100,Boeing,Industrials
+BAC,sp100,Bank of America,Financials
+BKNG,sp100,Booking Holdings,Consumer Discretionary
+BLK,sp100,BlackRock,Financials
+BMY,sp100,Bristol Myers Squibb,Health Care
+BNY,sp100,BNY Mellon,Financials
+BRK.B,sp100,Berkshire Hathaway,Financials
+C,sp100,Citigroup,Financials
+CAT,sp100,Caterpillar Inc.,Industrials
+CMCSA,sp100,Comcast,Communication Services
+COF,sp100,Capital One,Financials
+COP,sp100,ConocoPhillips,Energy
+COST,sp100,Costco,Consumer Staples
+CRM,sp100,Salesforce,Information Technology
+CSCO,sp100,Cisco,Information Technology
+CVS,sp100,CVS Health,Health Care
+CVX,sp100,Chevron Corporation,Energy
+DE,sp100,Deere & Company,Industrials
+DELL,sp100,Dell Technologies,Information Technology
+DHR,sp100,Danaher Corporation,Health Care
+DIS,sp100,Walt Disney Company (The),Communication Services
+DUK,sp100,Duke Energy,Utilities
+EMR,sp100,Emerson Electric,Industrials
+FDX,sp100,FedEx,Industrials
+GD,sp100,General Dynamics,Industrials
+GE,sp100,GE Aerospace,Industrials
+GEV,sp100,GE Vernova,Industrials
+GILD,sp100,Gilead Sciences,Health Care
+GM,sp100,General Motors,Consumer Discretionary
+GOOG,sp100,Alphabet Inc. (Class C),Communication Services
+GOOGL,sp100,Alphabet Inc. (Class A),Communication Services
+GS,sp100,Goldman Sachs,Financials
+HD,sp100,Home Depot (The),Consumer Discretionary
+IBM,sp100,IBM,Information Technology
+INTC,sp100,Intel,Information Technology
+INTU,sp100,Intuit,Information Technology
+ISRG,sp100,Intuitive Surgical,Health Care
+JNJ,sp100,Johnson & Johnson,Health Care
+JPM,sp100,JPMorgan Chase,Financials
+KO,sp100,Coca-Cola Company (The),Consumer Staples
+LIN,sp100,Linde plc,Materials
+LLY,sp100,Lilly (Eli),Health Care
+LMT,sp100,Lockheed Martin,Industrials
+LOW,sp100,Lowe's,Consumer Discretionary
+LRCX,sp100,Lam Research,Information Technology
+MA,sp100,Mastercard,Financials
+MCD,sp100,McDonald's,Consumer Discretionary
+MDLZ,sp100,Mondelez International,Consumer Staples
+MDT,sp100,Medtronic,Health Care
+META,sp100,Meta Platforms,Communication Services
+MMM,sp100,3M,Industrials
+MO,sp100,Altria,Consumer Staples
+MRK,sp100,Merck & Co.,Health Care
+MS,sp100,Morgan Stanley,Financials
+MSFT,sp100,Microsoft,Information Technology
+MU,sp100,Micron Technology,Information Technology
+NEE,sp100,NextEra Energy,Utilities
+NFLX,sp100,Netflix,Communication Services
+NOW,sp100,ServiceNow,Information Technology
+NVDA,sp100,Nvidia,Information Technology
+ORCL,sp100,Oracle Corporation,Information Technology
+PANW,sp100,Palo Alto Networks,Information Technology
+PEP,sp100,PepsiCo,Consumer Staples
+PFE,sp100,Pfizer,Health Care
+PG,sp100,Procter & Gamble,Consumer Staples
+PLTR,sp100,Palantir Technologies,Information Technology
+PM,sp100,Philip Morris International,Consumer Staples
+QCOM,sp100,Qualcomm,Information Technology
+RTX,sp100,RTX Corporation,Industrials
+SBUX,sp100,Starbucks,Consumer Discretionary
+SCHW,sp100,Charles Schwab Corporation,Financials
+SNDK,sp100,Sandisk,Information Technology
+SO,sp100,Southern Company,Utilities
+T,sp100,AT&T,Communication Services
+TMO,sp100,Thermo Fisher Scientific,Health Care
+TMUS,sp100,T-Mobile US,Communication Services
+TSLA,sp100,"Tesla, Inc.",Consumer Discretionary
+TXN,sp100,Texas Instruments,Information Technology
+UBER,sp100,Uber,Industrials
+UNH,sp100,UnitedHealth Group,Health Care
+UNP,sp100,Union Pacific Corporation,Industrials
+UPS,sp100,United Parcel Service,Industrials
+USB,sp100,U.S. Bancorp,Financials
+V,sp100,Visa Inc.,Financials
+VZ,sp100,Verizon,Communication Services
+WFC,sp100,Wells Fargo,Financials
+WMT,sp100,Walmart,Consumer Staples
+XOM,sp100,ExxonMobil,Energy
+VRT,nts_watchlist,Vertiv,Industrials
+CASY,nts_pead,Casey's,Consumer Staples
+TXRH,nts_pead,,
+DECK,nts_pead,Deckers Brands,Consumer Discretionary
+TRGP,nts_pead,Targa Resources,Energy
+CACI,nts_pead,,
+MEDP,nts_pead,,
+UFPI,nts_pead,,
+TOL,nts_pead,,
+PBR,nts_pead,,
+VNA.DE,nts_pead,,
+HOT.DE,nts_pead,,
+COFA.PA,nts_pead,,
+VIE.PA,nts_pead,,
+FNTN.DE,nts_pead,,
+LEG.DE,nts_pead,,
