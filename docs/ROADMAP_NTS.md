@@ -43,7 +43,7 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- B5 Stop und Take-Profit als Orders bei IBKR: PR PRNUM (2026-12-10), Deploy steht aus.
+- B5 Stop und Take-Profit als Orders bei IBKR: PR 14 (2026-12-10), Deploy steht aus.
   Entscheidungen Lenni 2026-12-10: normaler Stop (STP, GTC), dessen Preis NTS beim
   Nachziehen anhebt (Regel „ab +2 %, mindestens +1 %“ bleibt); Take-Profit als LMT im
   selben OCA-Paar; nur reguläre Handelszeit; 60-s-Überwachung bleibt als Sicherheitsnetz

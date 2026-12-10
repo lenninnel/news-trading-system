@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### 2026-12-10 — Stop and take-profit rest at IBKR (B5)
+### 2026-12-10 — Stop and take-profit rest at IBKR (B5, PR 14)
 
 - **Problem (audit)**: the only stop of an open position was the PositionManager loop — yfinance price every 60 s, market SELL below the stop. Daemon down, Gateway connection lost or feed stale meant no stop at all.
 - **Now** (`BROKER_EXIT_ORDERS=true`, default off): per long position one `STP` SELL and one `LMT` SELL at IBKR, `GTC`, regular hours only, one OCA group (`ocaType=3`), `orderRef` `NTS-EXIT|<ticker>|SL|TP`. Decisions Lenni 2026-12-10: plain stop raised by NTS (keeps the "+2 % / lock in +1 %" trailing rule), take-profit at the broker too, RTH only, loop stays as safety net.
