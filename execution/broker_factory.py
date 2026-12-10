@@ -41,7 +41,11 @@ def get_trading_mode() -> str:
     return mode
 
 
-def create_trader(db: Database | None = None, client_id: int | None = None):
+def create_trader(
+    db: Database | None = None,
+    client_id: int | None = None,
+    sticky_client_id: bool = False,
+):
     """
     Instantiate and return the correct trader for the current TRADING_MODE.
 
@@ -51,6 +55,9 @@ def create_trader(db: Database | None = None, client_id: int | None = None):
             ``ibkr_paper`` / ``ibkr_live`` modes; ignored otherwise.
             Used to segregate concurrent IBKR connections (e.g. the
             PositionManager monitor vs. trading sessions).
+        sticky_client_id: IBKR only. Reconnects always try *client_id*
+            first instead of the last id that worked — needed by the
+            connection that owns the resting exit orders (B5).
 
     Returns:
         PaperTrader, AlpacaTrader, or IBKRTrader instance.
@@ -96,6 +103,8 @@ def create_trader(db: Database | None = None, client_id: int | None = None):
             os.environ["IBKR_PAPER"] = "true"
 
         from execution.ibkr_trader import IBKRTrader
-        return IBKRTrader(db=db, client_id=client_id)
+        return IBKRTrader(
+            db=db, client_id=client_id, sticky_client_id=sticky_client_id,
+        )
 
     raise ValueError(f"Unhandled TRADING_MODE: {mode}")

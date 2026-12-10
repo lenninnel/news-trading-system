@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-10 — Stop and take-profit rest at IBKR (B5)
+
+- **Problem (audit)**: the only stop of an open position was the PositionManager loop — yfinance price every 60 s, market SELL below the stop. Daemon down, Gateway connection lost or feed stale meant no stop at all.
+- **Now** (`BROKER_EXIT_ORDERS=true`, default off): per long position one `STP` SELL and one `LMT` SELL at IBKR, `GTC`, regular hours only, one OCA group (`ocaType=3`), `orderRef` `NTS-EXIT|<ticker>|SL|TP`. Decisions Lenni 2026-12-10: plain stop raised by NTS (keeps the "+2 % / lock in +1 %" trailing rule), take-profit at the broker too, RTH only, loop stays as safety net.
+- **Loop as safety net (`monitoring/position_manager.py`)**: each cycle it records fills of these orders (`trade_history` SELL, once per execution via new table `exit_order_fills`; Telegram, `stop_loss_triggered at $L` event, trailing stop and `position_metadata` cleared — the A4a gap for exits at the broker), places missing orders, replaces them when size or take-profit no longer fit, raises the stop order when the trailing value moved, cancels orders without a position (after a fresh `reqPositions`). Orders are kept in shape without a yfinance price too. The loop sells at market itself only for positions whose orders IBKR rejected. Unreadable orders or positions → the cycle changes nothing. Fills are also collected for 15 min after the close.
+- **Ownership (`execution/exit_orders.py`, `execution/ibkr_trader.py`)**: IBKR lets only the placing client change an order, so all exit orders belong to the PositionManager connection (clientId 10, now `sticky_client_id`: reconnects try 10 first). A market SELL from a session cancels the ticker's resting orders through the owner before it is placed and holds the ticker until it settled (10 min if stuck). Orders of another clientId are reported, left alone, and the monitor tries to get clientId 10 back.
+- **Trader API**: `IBKRTrader.list_exit_orders / place_exit_orders / modify_exit_stop / cancel_exit_orders / record_exit_fills / global_cancel`; exit-order calls are serialised per connection.
+- **Tool**: `scripts/exit_orders.py` lists resting orders with owner and position (read-only); `--cancel-all --yes` = IBKR global cancel.
+- **Switch off**: `BROKER_EXIT_ORDERS=false` + restart → resting orders cancelled on the first RTH cycle, loop enforces stops as before.
+- **Tests**: `tests/test_exit_orders.py` (57) against a scripted Gateway with per-client order ownership and OCA. Not tested against a real Gateway — first placement on the paper account is the deploy check. Doc: `docs/EXIT_ORDERS_2026-12-10.md`.
+
 ### 2026-12-09 — Finance-Lab data collection (D9, PR 12)
 
 - **What**: `scripts/finance_lab_collect.py`, data for the Finance Lab only. Nothing in the signal / risk / execution path reads it; the script imports nothing from the trading path and writes only its own SQLite file `/home/trading/trading-data/finance_lab.db` (`FINANCE_LAB_DB`).

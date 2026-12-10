@@ -979,7 +979,9 @@ class DailyScheduler:
                 if wait_s:
                     time.sleep(wait_s)
                 try:
-                    trader = create_trader(client_id=10)
+                    # sticky: this connection owns the resting exit orders
+                    # (B5) and must come back as clientId 10 after a reconnect.
+                    trader = create_trader(client_id=10, sticky_client_id=True)
                     if attempt > 1:
                         log.info(
                             "PositionManager IBKR connect succeeded on attempt %d",

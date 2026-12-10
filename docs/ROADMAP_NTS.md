@@ -25,10 +25,11 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
   run_log auf Fehler ansehen.
 - A2 täglicher Broker-Abgleich: PR 6 (über dev, mit PR 11 in main gemergt); Flex-Import aus
   snapshots/2026-12-03_ibkr-flex/ erledigt 2026-12-09 (532 Ausführungen in
-  broker_executions, zweiter Lauf nur Duplikate, Serverkopie gelöscht). Live-Prüfungen
-  ausstehend: erster echter Abgleich nach EOD am 09.12. (Telegram + Watchdog-Zeile
-  `reconciliation` am 10.12.), Selbsttest Master-Client-ID 30 nach der nächsten
-  Ausführung.
+  broker_executions, zweiter Lauf nur Duplikate, Serverkopie gelöscht). Erster echter
+  Abgleich nach EOD am 09.12. gelaufen: Watchdog 10.12. „reconciliation: last run
+  2026-12-09, 0 mismatch(es)“. Noch ausstehend: Selbsttest Master-Client-ID 30 nach
+  der nächsten Ausführung (scripts/check_recon_master_client.py, dann
+  RECON_MASTER_CLIENT_CONFIRMED=true).
 - A3 Broker-Auszug (2026-12-03): IBKR-Flex-CSV in nts-research-bank
   snapshots/2026-12-03_ibkr-flex/ (NAV ab 03.06., Ausführungen 04.06.–25.11.). Abgleich:
   nur die 7 bekannten fehlenden Kaufzeilen (UFPI×4, CACI×2, TXRH×1), Depotwert ±0,2 %.
@@ -42,14 +43,26 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- (nichts)
+- B5 Stop und Take-Profit als Orders bei IBKR: PR PRNUM (2026-12-10), Deploy steht aus.
+  Entscheidungen Lenni 2026-12-10: normaler Stop (STP, GTC), dessen Preis NTS beim
+  Nachziehen anhebt (Regel „ab +2 %, mindestens +1 %“ bleibt); Take-Profit als LMT im
+  selben OCA-Paar; nur reguläre Handelszeit; 60-s-Überwachung bleibt als Sicherheitsnetz
+  (setzt fehlende Orders, bucht deren Ausführungen, räumt Orders ohne Position weg,
+  verkauft nur noch selbst, wenn IBKR die Orders ablehnt). Alle Exit-Orders gehören der
+  PositionManager-Verbindung (clientId 10); Sitzungs-Verkäufe lassen sie vorher
+  streichen. position_metadata wird beim Buchen der Broker-Ausführung gelöscht (Lücke
+  aus A4a). Schalter BROKER_EXIT_ORDERS (Standard aus), Werkzeug scripts/exit_orders.py,
+  Doku docs/EXIT_ORDERS_2026-12-10.md. Nur gegen ein nachgebautes Gateway getestet:
+  erste echte Platzierung im Paper-Konto ist die Deploy-Prüfung. Danach offen: erste
+  echte Stop-/TP-Ausführung beobachten (Telegram, trade_history, Abgleich am Abend).
 
 ## Offen, in dieser Reihenfolge
-1. B5 Stop-Orders direkt bei IBKR statt 60-s-Überwachung; Zusammenspiel mit Trailing und
-   Verkaufslogik vorher entwerfen. position_metadata-Löschung dann in die
-   Positions-Synchronisation (Lücke aus A4a: Ausstiege direkt beim Broker).
-2. B6 zweite Kursquelle für Ausstiege (IBKR neben yfinance), Abweichungsprotokoll.
-3. C8 Aufräumen (mehrere Deploys): coordinator.py in Signal/Ausführung trennen, Pipeline-
+1. C8 Aufräumen in drei PRs (Entscheidung Lenni 2026-12-10; ungenutzte Skripte werden
+   gelöscht, nicht archiviert):
+   C8a Doku und tote Dateien, C8b alte Earnings-Sammler neben D9 (Verdikt, dann
+   abschalten oder in D9 aufgehen lassen), C8c coordinator.py in Signal/Ausführung
+   trennen, Pipeline-Kopien auf eine, Kelly-Zweig/VaR raus (zuletzt, eigener Deploy).
+   Umfang insgesamt: coordinator.py in Signal/Ausführung trennen, Pipeline-
    Kopien auf eine, tote Zeilen löschen, Kelly-Zweig/VaR raus, README/Architektur an Code.
    Gesammelt: track.py entfernen; PortfolioManager-CLI-Warnungen (Sektor-% relativ zu
    Positionen statt Konto); Berichtsmethoden ohne Aufrufer (get_diversification_metrics,
@@ -58,8 +71,7 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
    (ACCOUNT_BALANCE in deployment/, docs/, .env.docker); install_cron.sh; Doku zeigt
    --now ohne --execute; deployment/nts-mcp.service außerhalb deployment/systemd/;
    VPS-Units nts-earnings-probe.service/.timer ohne Repo-Gegenstück.
-   Aus B7: Docstring monitoring/position_manager.py nennt noch „14:30–21:00 UTC“ (Code
-   rechnet bereits in New York); WEEKLY_JOBS (SECTOR_CORRELATION So 06:00) und die
+   Aus B7: WEEKLY_JOBS (SECTOR_CORRELATION So 06:00) und die
    Watchdog-Stunden (Heartbeat 06, OHLC 23) bleiben bewusst UTC, ältere Doku
    (DATA_PATHS, DATA_INTEGRITY, SHADOW_STRATEGY_BOOK) nennt Sitzungen in UTC.
    Aus D9: zwei ältere Earnings-Sammler überschneiden sich mit D9, die Q2-Quellen-Eval
@@ -75,11 +87,23 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
    dem VPS liegt eine leere news_trading.db ohne Tabellen (echte DB:
    ~/trading-data/news_trading.db); nts-mcp/nts-api laden config/sessions.py nur beim
    Start, bei Planänderungen mit neu starten (fehlt in der Deploy-Doku).
-4. Trading-Universum erweitern (Wunsch Lenni 2026-12-09, getrennt von D9): heute 26
+   Aus B5: monitoring/price_monitor.py ist ein zweiter, älterer Stop-Wächter mit
+   eigenem Verkaufspfad (prüfen, ob er noch gestartet wird, sonst entfernen);
+   deployment/setup_ibgateway_hetzner.sh ist veraltet (IBC 3.18, /opt/ibc; live läuft
+   /opt/ibc-3.23); IBKRTrader.is_market_open prüft die Marktzeit nicht wirklich.
+2. B6 zweite Kursquelle: neu zuschneiden. Lenni hat kein IBKR-Marktdaten-Abo
+   (2026-12-10), IBKR liefert also nur verzögerte Kurse. Seit B5 löst IBKR Stop und
+   Take-Profit selbst aus; yfinance bestimmt nur noch das Nachziehen des Stops und die
+   Anzeige. Offen ist, ob dafür eine zweite freie Quelle (z. B. Finnhub-Quote) mit
+   Abweichungsprotokoll lohnt oder B6 entfällt. Entscheidung Lenni nach einigen Tagen
+   B5-Betrieb.
+3. Trading-Universum erweitern (Wunsch Lenni 2026-12-09, getrennt von D9): heute 26
    Titel (11 US-Watchlist + 15 PEAD). Berührt Strategie und liegt damit außerhalb des
-   aktuellen Rahmens „kein Feilen an Signalen/Strategien“, bis Lenni das freigibt.
-   Kandidaten können aus der D9-Historie (News + Earnings für S&P 100 + NTS-Namen)
-   kommen, sobald dort genug Daten liegen.
+   aktuellen Rahmens „kein Feilen an Signalen/Strategien“. Entscheidung Lenni
+   2026-12-10: erst angehen, wenn die Arbeit am System vorerst abgeschlossen ist; dann
+   beginnt die Phase „Arbeit und Analyse mit dem System vertiefen“, zu der die
+   Erweiterung gehört. Kandidaten können aus der D9-Historie (News + Earnings für
+   S&P 100 + NTS-Namen) kommen, sobald dort genug Daten liegen.
 
 ## Nicht Teil von NTS
 - Numerai (nts_signals) wird separat betrieben; Ausfall 2026-12-02 (signals/v2.1) dort.

@@ -1,10 +1,22 @@
 """
 PositionManager — continuous intraday stop-loss and trailing-stop monitor.
 
-Runs as a background thread during US market hours (14:30–21:00 UTC).
-Every 60 seconds it checks each open position against its stop-loss,
-take-profit, and a trailing-stop rule that locks in gains once a
-position is profitable by >2%.
+Runs as a background thread during the US regular session (09:30 to the
+close in New York, per data.market_calendar).  Every 60 seconds it looks
+at each open position.
+
+Two modes (``BROKER_EXIT_ORDERS``, see execution/exit_orders.py):
+
+* off — the loop itself is the stop: it reads a yfinance price and sends
+  a market SELL below the stop-loss or above the take-profit;
+* on (B5, 2026-12-10) — stop-loss and take-profit rest at IBKR as a GTC
+  OCA pair.  The loop is the safety net around them: it places missing
+  orders, raises the stop order when the trailing rule moves, records
+  the fills of these orders, and removes orders without a position.  It
+  sells at market itself only for a position whose orders IBKR rejected.
+
+The trailing rule is the same in both modes: once a position is up more
+than 2 %, the stop follows the price and locks in at least 1 %.
 
 Decisions are logged to ``signal_events`` via :class:`SignalLogger` and
 Telegram alerts are sent for every triggered action.
@@ -37,6 +49,7 @@ log = logging.getLogger(__name__)
 # hour of every summer trading day.
 _NY_TZ = ZoneInfo("America/New_York")
 from data.market_calendar import is_us_trading_day, us_rth_close  # noqa: E402
+from execution import exit_orders  # noqa: E402
 _MARKET_OPEN_LOCAL = (9, 30)    # 9:30 AM ET
 # Close comes from the calendar per day: 16:00 ET, or 13:00 ET on a NYSE
 # early-close day (data.market_calendar.us_rth_close, 2026-09-23).  Before
@@ -78,6 +91,22 @@ _ACCOUNT_SNAPSHOT_INTERVAL_S = 300.0
 # many seconds before re-evaluating so the original has a chance to fill
 # or be cleared manually.
 _STUCK_ORDER_COOLDOWN_S = 600.0
+
+# --- Resting exit orders at IBKR (B5) ---------------------------------
+# After IBKR rejected a stop / take-profit pair, wait this long before
+# placing it again; until then the 60 s loop guards the position itself.
+_EXIT_RETRY_S = 600.0
+# A raised stop that still shows its old price after this many cycles is
+# reported once.
+_EXIT_MODIFY_ALERT_AFTER = 3
+# Minimum gap between attempts to get the original clientId back when the
+# resting orders belong to it and the monitor is connected under another.
+_EXIT_RECLAIM_INTERVAL_S = 300.0
+# After the close the loop keeps looking for fills of the resting orders
+# for this long, so an exit in the last minute is recorded the same day.
+_EXIT_POST_CLOSE_GRACE_MIN = 15
+# Prices are compared in cents.
+_EXIT_PRICE_TOL = 0.005
 
 
 class PositionManager:
@@ -138,6 +167,32 @@ class PositionManager:
         # rejected stop-loss SELL is reported once per ticker, not every
         # 60s retry cycle. Cleared when a SELL for that ticker fills.
         self._exit_rejected_alerted: set[str] = set()
+
+        # --- Resting exit orders at IBKR (B5) ---
+        # True only for a real IBKR trader with the operator switch on.
+        self._can_exit_orders: bool = (
+            getattr(trader, "supports_exit_orders", False) is True
+        )
+        self._broker_exits: bool = self._can_exit_orders and exit_orders.enabled()
+        # Set by _get_open_positions: the broker answered the position
+        # query this cycle.  An empty list from a failed query must never
+        # be read as "no positions" (orders would be cancelled as orphans).
+        self._positions_ok: bool = False
+        # ticker → monotonic time of the next placement attempt after a
+        # rejection; presence also means the rejection was alerted.
+        self._exit_retry_at: dict[str, float] = {}
+        # ticker → cycles in which a raised stop was not yet visible.
+        self._exit_modify_tries: dict[str, int] = {}
+        # tickers / orphans already reported (once per occurrence).
+        self._exit_foreign_alerted: set[str] = set()
+        self._exit_orphan_alerted: set[str] = set()
+        self._exit_read_failures: int = 0
+        self._last_reclaim_attempt: float = float("-inf")
+        # Switch off: cancel what an earlier run left at the broker, once.
+        self._exit_cleanup_done: bool = False
+        if self._broker_exits:
+            exit_orders.register_owner(trader)
+            log.info("PositionManager: exit orders rest at IBKR (BROKER_EXIT_ORDERS on)")
 
         # Signal logger for audit trail
         from analytics.signal_logger import SignalLogger
@@ -206,6 +261,9 @@ class PositionManager:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=10)
             log.info("PositionManager stopped")
+        # The resting orders stay at IBKR on purpose — they are the
+        # protection while the daemon is down.
+        exit_orders.unregister_owner(self._trader)
 
     @property
     def is_running(self) -> bool:
@@ -230,6 +288,8 @@ class PositionManager:
             # other stray exception can never kill this thread.
             try:
                 if not self._is_market_hours():
+                    if self._broker_exits and self._is_post_close_grace():
+                        self._record_exit_fills_after_close()
                     self._shutdown.wait(timeout=self._interval)
                     continue
 
@@ -275,6 +335,17 @@ class PositionManager:
         close_minutes = close.hour * 60 + close.minute
         return open_minutes <= now_minutes < close_minutes
 
+    @staticmethod
+    def _is_post_close_grace() -> bool:
+        """True in the first minutes after the close of a US trading day."""
+        now = datetime.now(_NY_TZ)
+        if now.weekday() >= 5 or not is_us_trading_day(now.date()):
+            return False
+        close = us_rth_close(now.date())
+        close_minutes = close.hour * 60 + close.minute
+        now_minutes = now.hour * 60 + now.minute
+        return close_minutes <= now_minutes < close_minutes + _EXIT_POST_CLOSE_GRACE_MIN
+
     # ------------------------------------------------------------------
     # Position checking
     # ------------------------------------------------------------------
@@ -286,19 +357,41 @@ class PositionManager:
         tickers = [p["ticker"] for p in positions]
         log.info("PM heartbeat: cycle running, %d positions to evaluate: %s",
                  len(positions), tickers)
+
+        # B5: fills of the resting orders first (a position that IBKR just
+        # closed is no longer in `positions`), then the orders themselves.
+        results: list[dict] = []
+        exit_state: dict[str, list[dict]] | None = None
+        if self._positions_ok:
+            if self._broker_exits:
+                results.extend(self._process_exit_fills())
+                exit_state = self._load_exit_orders()
+            elif self._can_exit_orders:
+                self._cleanup_exit_orders_once()
+
         if not positions:
+            if exit_state:
+                self._cancel_orphan_exit_orders(exit_state, positions)
             # Still take the account snapshot (cash after the last exit
             # must be current) — it is the only work left this cycle.
             self._snapshot_account()
             log.info("PM heartbeat: _check_all_positions EXIT (no positions)")
-            return []
+            return results
 
-        results: list[dict] = []
         for pos in positions:
             ticker = pos["ticker"]
             log.info("PM heartbeat: [%s] fetching price (sl=%s tp=%s)",
                      ticker, pos.get("stop_loss"), pos.get("take_profit"))
             current_price = self._fetch_current_price(ticker)
+            if self._broker_exits:
+                # The orders at IBKR do not depend on our price feed:
+                # keep them in shape even when yfinance is stale.
+                result = self._manage_position_at_broker(
+                    pos, current_price, exit_state)
+                log.info("PM heartbeat: [%s] broker-exit result=%s", ticker, result)
+                if result:
+                    results.append(result)
+                continue
             if current_price is None:
                 log.warning("No price for %s — skipping", ticker)
                 continue
@@ -317,6 +410,9 @@ class PositionManager:
             log.info("PM heartbeat: [%s] eval result=%s", ticker, result)
             if result:
                 results.append(result)
+
+        if exit_state:
+            self._cancel_orphan_exit_orders(exit_state, positions)
 
         # Broker account snapshot (cash, NetLiq, previous-day equity) for
         # the read-only portfolio view — AFTER the stop loop: get_account()
@@ -515,6 +611,7 @@ class PositionManager:
         Returns list of dicts with: ticker, shares, avg_price, stop_loss,
         take_profit.
         """
+        self._positions_ok = False
         connected = self._ensure_trader_connected()
         log.info("PM heartbeat: ensure_connected=%s, is_connected=%s",
                  connected, getattr(self._trader, "is_connected", lambda: "n/a")())
@@ -542,6 +639,7 @@ class PositionManager:
             log.warning("Failed to get portfolio (non-fatal): %s", exc)
             return []
 
+        self._positions_ok = True
         if not portfolio:
             return []
 
@@ -552,10 +650,15 @@ class PositionManager:
             stop_loss = None
             take_profit = None
             try:
-                trades = self._trader.get_trade_history(ticker=ticker, limit=1)
-                if trades and trades[0].get("action") == "BUY":
-                    stop_loss = trades[0].get("stop_loss")
-                    take_profit = trades[0].get("take_profit")
+                # Levels of the entry = the newest BUY row.  Until B5 only
+                # the newest row of any kind was read, so after a partial
+                # SELL the rest of the position had no stop at all.
+                trades = self._trader.get_trade_history(ticker=ticker, limit=20)
+                entry = next(
+                    (t for t in trades or [] if t.get("action") == "BUY"), None)
+                if entry is not None:
+                    stop_loss = entry.get("stop_loss")
+                    take_profit = entry.get("take_profit")
             except Exception:
                 pass
 
@@ -619,6 +722,13 @@ class PositionManager:
             )
 
         # 3. Trailing stop: activate when position is up >2%
+        return self._advance_trailing(pos, current_price)
+
+    def _advance_trailing(self, pos: dict, current_price: float) -> dict | None:
+        """Apply the trailing rule; returns a ``trailing_update`` action when
+        the stop moved up, else None.  Only ever raises the stop."""
+        ticker = pos["ticker"]
+        avg_price = pos["avg_price"]
         if avg_price > 0:
             gain_pct = (current_price - avg_price) / avg_price * 100
             if gain_pct > _TRAILING_ACTIVATION_PCT:
@@ -639,6 +749,376 @@ class PositionManager:
                             "price": current_price, "new_stop": new_stop}
 
         return None
+
+    # ------------------------------------------------------------------
+    # Resting exit orders at IBKR (B5)
+    # ------------------------------------------------------------------
+
+    def _desired_exit_levels(self, pos: dict) -> tuple[float | None, float | None]:
+        """(stop, take_profit) the broker orders should carry, in cents.
+
+        Stop = the trailing stop once it exists, else the stop-loss of the
+        entry; the higher of the two if both are known.
+        """
+        candidates = [
+            v for v in (self._trailing_stops.get(pos["ticker"]), pos.get("stop_loss"))
+            if isinstance(v, (int, float)) and v > 0
+        ]
+        stop = exit_orders.round_price(max(candidates)) if candidates else None
+        tp = pos.get("take_profit")
+        tp = exit_orders.round_price(tp) if isinstance(tp, (int, float)) and tp > 0 else None
+        return stop, tp
+
+    def _load_exit_orders(self) -> dict[str, list[dict]] | None:
+        """Open NTS exit orders at IBKR by ticker; None when unreadable.
+
+        None means "unknown": the cycle then neither places nor cancels
+        nor sells — the orders already at the broker keep working.
+        """
+        try:
+            orders = self._trader.list_exit_orders()
+        except Exception as exc:
+            self._exit_read_failures += 1
+            log.warning(
+                "PM exit orders: could not read open orders from IBKR "
+                "(%d cycle(s) in a row, non-fatal): %s",
+                self._exit_read_failures, exc,
+            )
+            if self._exit_read_failures == _RECONNECT_ALERT_AFTER:
+                self._send_alert(
+                    f"⚠️ EXIT ORDERS UNREADABLE: IBKR did not return the open "
+                    f"orders for {self._exit_read_failures} cycles. Orders "
+                    f"already resting at IBKR keep working; new or changed "
+                    f"stops are not placed until this recovers."
+                )
+            return None
+        if self._exit_read_failures >= _RECONNECT_ALERT_AFTER:
+            self._send_alert("✅ Exit orders readable again — management resumed.")
+        self._exit_read_failures = 0
+        by_ticker: dict[str, list[dict]] = {}
+        for o in orders:
+            by_ticker.setdefault(o["ticker"], []).append(o)
+        return by_ticker
+
+    def _manage_position_at_broker(
+        self,
+        pos: dict,
+        current_price: float | None,
+        exit_state: dict[str, list[dict]] | None,
+    ) -> dict | None:
+        """One position, broker-order mode: mark, trail, keep orders in shape.
+
+        Falls back to the loop's own stop / take-profit check (market
+        SELL) only when the position has no working orders at IBKR
+        because they were rejected or cannot be expressed as orders.
+        """
+        ticker = pos["ticker"]
+        result: dict | None = None
+        if current_price is not None:
+            log.info("PM heartbeat: [%s] price fetched = $%.2f", ticker, current_price)
+            self._mark_to_market(ticker, pos.get("shares", 0),
+                                 pos.get("avg_price", 0), current_price)
+            result = self._advance_trailing(pos, current_price)
+        else:
+            log.warning("No price for %s — orders at IBKR stay as they are", ticker)
+
+        if exit_state is None:
+            return result
+
+        try:
+            status = self._sync_exit_orders(pos, exit_state.get(ticker, []))
+        except Exception as exc:
+            log.warning(
+                "[%s] exit-order sync failed (non-fatal, retry next cycle): %s",
+                ticker, exc,
+            )
+            status = "pending"
+        log.info("PM heartbeat: [%s] exit orders: %s", ticker, status)
+
+        if status == "unprotected" and current_price is not None:
+            return self._evaluate_position(pos, current_price) or result
+        return result
+
+    def _sync_exit_orders(self, pos: dict, orders: list[dict]) -> str:
+        """Make the resting orders of one position match what they should be.
+
+        Returns
+            "protected"   — a stop is working at IBKR;
+            "pending"     — in transition (cancel/submit not confirmed, a
+                            SELL in flight, an order filling) — do nothing;
+            "unprotected" — no working orders: the caller's own 60 s
+                            stop check is the protection for this cycle.
+        """
+        ticker = pos["ticker"]
+        shares = int(pos.get("shares") or 0)
+        stop, tp = self._desired_exit_levels(pos)
+
+        if shares <= 0 or "." in ticker:
+            # Not a long US position: nothing to rest at IBKR (orders left
+            # over for it are removed by the orphan check).
+            return "unprotected"
+        if exit_orders.is_held(ticker):
+            return "pending"
+
+        own = [o for o in orders if o.get("own")]
+        foreign = [o for o in orders if not o.get("own")]
+        if foreign:
+            self._handle_foreign_exit_orders(ticker, foreign)
+            return ("protected"
+                    if any(o["kind"] == exit_orders.KIND_STOP for o in foreign)
+                    else "pending")
+        self._exit_foreign_alerted.discard(ticker)
+
+        if any(o["status"] in ("PendingCancel", "PendingSubmit", "") for o in own):
+            return "pending"
+        if any(o["filled"] > 0 for o in own):
+            return "pending"   # triggered and filling
+
+        stops = [o for o in own if o["kind"] == exit_orders.KIND_STOP]
+        tps = [o for o in own if o["kind"] == exit_orders.KIND_TAKE_PROFIT]
+
+        if own:
+            reason = None
+            if stop is None and tp is None:
+                reason = "no stop / take-profit known for the position"
+            elif len(stops) > 1 or len(tps) > 1:
+                reason = "duplicate orders"
+            elif any(o["remaining"] != shares for o in own):
+                reason = (f"quantity {[o['remaining'] for o in own]} "
+                          f"!= position {shares}")
+            elif bool(stops) != (stop is not None) or bool(tps) != (tp is not None):
+                reason = "stop/take-profit set differs"
+            elif tps and abs((tps[0]["price"] or 0.0) - tp) > _EXIT_PRICE_TOL:
+                reason = f"take-profit {tps[0]['price']} != {tp}"
+            if reason:
+                log.warning("[%s] exit orders replaced: %s", ticker, reason)
+                res = self._trader.cancel_exit_orders(ticker)
+                if res.get("pending") or res.get("foreign"):
+                    return "pending"
+                own, stops, tps = [], [], []
+
+        if not own:
+            if stop is None and tp is None:
+                return "unprotected"
+            retry_at = self._exit_retry_at.get(ticker)
+            if retry_at is not None and time.monotonic() < retry_at:
+                return "unprotected"
+            res = self._trader.place_exit_orders(
+                ticker, shares, stop_price=stop, take_profit=tp)
+            if res.get("ok"):
+                self._exit_retry_at.pop(ticker, None)
+                self._exit_modify_tries.pop(ticker, None)
+                parts = []
+                if stop is not None:
+                    parts.append(f"stop ${stop:.2f}")
+                if tp is not None:
+                    parts.append(f"take-profit ${tp:.2f}")
+                self._send_alert(
+                    f"🛡 Exit orders at IBKR: {ticker} {shares} sh — "
+                    f"{', '.join(parts)} (GTC, regular hours)"
+                )
+                self._log_event(
+                    ticker, "HOLD", pos.get("avg_price") or 0.0,
+                    f"exit_orders_placed stop={stop} tp={tp} shares={shares}",
+                )
+                return "protected"
+            first = ticker not in self._exit_retry_at
+            self._exit_retry_at[ticker] = time.monotonic() + _EXIT_RETRY_S
+            if first:
+                self._send_alert(
+                    f"🚨 EXIT ORDERS REJECTED: {ticker} — IBKR did not accept "
+                    f"the stop / take-profit ({'; '.join(res.get('rejected') or []) or 'no reason given'}). "
+                    f"The 60 s monitor guards this position meanwhile; "
+                    f"next attempt in {int(_EXIT_RETRY_S // 60)} min."
+                )
+            return "unprotected"
+
+        # Orders fit the position; only the stop may have to move up.
+        if stops and stop is not None and stop > (stops[0]["price"] or 0.0) + _EXIT_PRICE_TOL:
+            tries = self._exit_modify_tries.get(ticker, 0) + 1
+            self._exit_modify_tries[ticker] = tries
+            ok = self._trader.modify_exit_stop(ticker, stop)
+            log.info("[%s] stop at IBKR raised %.2f -> %.2f (attempt %d, sent=%s)",
+                     ticker, stops[0]["price"] or 0.0, stop, tries, ok)
+            if tries == _EXIT_MODIFY_ALERT_AFTER:
+                self._send_alert(
+                    f"⚠️ STOP NOT RAISED: {ticker} stop at IBKR still shows "
+                    f"${stops[0]['price']:.2f} after {tries} attempts to move "
+                    f"it to ${stop:.2f}. The old stop keeps working."
+                )
+        else:
+            self._exit_modify_tries.pop(ticker, None)
+        return "protected"
+
+    def _handle_foreign_exit_orders(self, ticker: str, foreign: list[dict]) -> None:
+        """Exit orders of *ticker* belong to another clientId: IBKR will not
+        let this connection change them.  Report once and try to get the
+        original clientId back."""
+        owner_ids = sorted({o.get("client_id") for o in foreign})
+        mine = getattr(self._trader, "client_id", None)
+        preferred = getattr(self._trader, "preferred_client_id", None)
+        if ticker not in self._exit_foreign_alerted:
+            self._exit_foreign_alerted.add(ticker)
+            self._send_alert(
+                f"⚠️ EXIT ORDERS OF ANOTHER CLIENT: {ticker} stop/take-profit "
+                f"at IBKR were placed by clientId {owner_ids}, the monitor is "
+                f"connected as {mine}. They keep working at IBKR but cannot be "
+                f"trailed or cancelled from here."
+                + (f" Trying to reconnect as {preferred}."
+                   if preferred in owner_ids and mine != preferred else
+                   " See docs/EXIT_ORDERS_2026-12-10.md (foreign orders).")
+            )
+        if (preferred in owner_ids and mine != preferred
+                and time.monotonic() - self._last_reclaim_attempt
+                >= _EXIT_RECLAIM_INTERVAL_S):
+            self._last_reclaim_attempt = time.monotonic()
+            try:
+                ok = self._trader.reconnect()
+                log.warning(
+                    "PM exit orders: reconnect to reclaim clientId %s -> %s "
+                    "(now %s)", preferred, ok,
+                    getattr(self._trader, "client_id", None),
+                )
+            except Exception as exc:
+                log.warning("PM exit orders: reclaim reconnect failed: %s", exc)
+
+    def _cancel_orphan_exit_orders(
+        self, exit_state: dict[str, list[dict]], positions: list[dict],
+    ) -> None:
+        """Cancel exit orders whose position no longer exists.
+
+        A SELL order without shares behind it would open a short position
+        when it triggers.  Before cancelling, the position list is asked
+        again from the Gateway (``reqPositions``) — the cached list of
+        this cycle alone is not enough evidence.
+        """
+        held = {p["ticker"] for p in positions if int(p.get("shares") or 0) > 0}
+        orphans = [t for t in exit_state if t not in held and not exit_orders.is_held(t)]
+        self._exit_orphan_alerted &= set(orphans)
+        if not orphans:
+            return
+        try:
+            fresh = self._trader.get_broker_positions()
+        except Exception as exc:
+            log.warning("PM exit orders: orphan check skipped, positions "
+                        "not confirmed: %s", exc)
+            return
+        for ticker in orphans:
+            if fresh.get(ticker, 0) > 0:
+                continue
+            orders = exit_state[ticker]
+            try:
+                res = self._trader.cancel_exit_orders(ticker)
+            except Exception as exc:
+                log.warning("[%s] orphan exit-order cancel failed: %s", ticker, exc)
+                continue
+            log.warning("[%s] orphan exit orders (no position): %s", ticker, res)
+            if ticker in self._exit_orphan_alerted:
+                continue
+            self._exit_orphan_alerted.add(ticker)
+            if res.get("foreign"):
+                self._send_alert(
+                    f"🚨 ORPHAN EXIT ORDERS: {ticker} has {res['foreign']} "
+                    f"resting SELL order(s) at IBKR from another clientId and "
+                    f"NO position. They cannot be cancelled from here and "
+                    f"would open a short if triggered — cancel them "
+                    f"(scripts/exit_orders.py --cancel-all)."
+                )
+            else:
+                self._send_alert(
+                    f"🧹 Exit orders removed: {ticker} had {len(orders)} "
+                    f"resting order(s) at IBKR but no position "
+                    f"({res.get('cancelled', 0)} cancelled"
+                    + (f", {res['pending']} not yet confirmed" if res.get("pending") else "")
+                    + ")."
+                )
+
+    def _process_exit_fills(self) -> list[dict]:
+        """Record fills of the resting orders and do the close bookkeeping.
+
+        The trade_history row is written by the trader (once per IBKR
+        execution).  Here: Telegram, signal_events (the re-entry lock reads
+        "stop_loss_triggered at $L"), trailing stop, position_metadata.
+        """
+        try:
+            rows = self._trader.record_exit_fills(self._resolve_entry_strategy)
+        except Exception as exc:
+            log.warning("PM exit orders: recording fills failed "
+                        "(non-fatal, retry next cycle): %s", exc)
+            return []
+        results: list[dict] = []
+        for row in rows:
+            ticker = row["ticker"]
+            shares = row.get("shares") or 0
+            price = row.get("price") or 0.0
+            pnl = row.get("pnl") or 0.0
+            cost = shares * price - pnl
+            pnl_pct = (pnl / cost * 100) if cost > 0 else 0.0
+            is_stop = row.get("kind") == exit_orders.KIND_STOP
+            trigger = "stop_loss" if is_stop else "take_profit"
+            label = "Stop-loss" if is_stop else "Take-profit"
+            emoji = "\U0001f534" if is_stop else "\u2705"
+            level = row.get("level") or price
+            if row.get("position_closed"):
+                self._send_alert(
+                    f"{emoji} {label} hit: {ticker} {pnl_pct:+.1f}% — IBKR "
+                    f"order filled {shares} sh @ ${price:.2f}"
+                )
+                self._exit_rejected_alerted.discard(ticker)
+                self._log_event(ticker, "SELL", price,
+                                f"{trigger}_triggered at ${level:.2f}")
+                self._trailing_stops.pop(ticker, None)
+                self._clear_persisted_trailing_stop(ticker)
+                self._clear_position_meta(ticker)
+                self._exit_retry_at.pop(ticker, None)
+                self._exit_modify_tries.pop(ticker, None)
+                action = trigger
+            else:
+                self._send_alert(
+                    f"⚠️ PARTIAL EXIT: {ticker} {label} order at IBKR filled "
+                    f"{shares} sh @ ${price:.2f}; the rest is still working."
+                )
+                self._log_event(ticker, "SELL", price,
+                                f"{trigger}_partial_{shares} at ${level:.2f}")
+                action = f"{trigger}_partial"
+            results.append({
+                "ticker": ticker, "action": action, "price": price,
+                "pnl_pct": pnl_pct, "source": "broker_order",
+                "trade_id": row.get("trade_id"),
+            })
+        return results
+
+    def _record_exit_fills_after_close(self) -> None:
+        """Shortly after the close: pick up fills from the last minutes."""
+        try:
+            if not self._ensure_trader_connected():
+                return
+            self._process_exit_fills()
+        except Exception as exc:
+            log.warning("PM exit orders: post-close fill check failed: %s", exc)
+
+    def _cleanup_exit_orders_once(self) -> None:
+        """Switch is off: remove resting orders an earlier run left at IBKR,
+        so they cannot fill next to the loop's own market SELL."""
+        if self._exit_cleanup_done:
+            return
+        try:
+            res = self._trader.cancel_exit_orders()
+        except Exception as exc:
+            log.warning("PM exit orders: cleanup failed, retry next cycle: %s", exc)
+            return
+        if res.get("pending"):
+            return
+        self._exit_cleanup_done = True
+        if res.get("cancelled") or res.get("foreign"):
+            self._send_alert(
+                f"🧹 BROKER_EXIT_ORDERS is off: {res.get('cancelled', 0)} "
+                f"resting exit order(s) cancelled at IBKR"
+                + (f"; {res['foreign']} of another clientId could NOT be "
+                   f"cancelled (scripts/exit_orders.py --cancel-all)"
+                   if res.get("foreign") else "")
+                + ". The 60 s monitor enforces stops again."
+            )
 
     # ------------------------------------------------------------------
     # Trade execution
