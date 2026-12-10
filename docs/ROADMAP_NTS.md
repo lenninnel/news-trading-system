@@ -15,7 +15,7 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
   später in UTC. Deployt 2026-12-09 (VPS auf e201a76, Rücksprung 2076bec; nts-trading
   14:26 UTC neu gestartet, nts-mcp/nts-api 2026-12-10 06:10 UTC). Geprüft in
   session_runs am 09.12.: US_OPEN 15:30, MIDDAY 19:00, EOD 22:45 UTC; Status zeigt
-  XETRA_PRE 07:45 UTC. Roadmap-Nachtrag: PR __PR__ (2026-12-10).
+  XETRA_PRE 07:45 UTC. Roadmap-Nachtrag: PR 13 (2026-12-10).
 - D9 Datensammlung: gemergt als PR 12 (2026-12-09), deployt 2026-12-09 14:20 UTC
   (nts-lab-news, nts-lab-earnings, nts-backup-lab aktiv). Erster Lauf: run_log alle
   Quellen ok, Finnhub 2.815 / Yahoo-RSS 1.761 / Polygon 30 News, 78 Earnings-Termine.
