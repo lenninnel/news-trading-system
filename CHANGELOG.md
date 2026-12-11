@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-11 — Cleanup: docs and dead files (C8a)
+
+- **Removed (unused)**: `track.py` (manual CLI, replaced by `scheduler/daily_runner.py --now`; its tests in `tests/test_no_default_balance.py` dropped, the Telegram daily-summary rendering test kept), `scheduler/install_cron.sh`, `monitoring/price_monitor.py` + `tests/test_price_monitor_hours.py` (a second, older stop watcher with its own SELL path; only the Railway setup started it), the Railway / Render / PostgreSQL deployment set (`deployment/deploy_railway.sh`, `deploy.sh`, `railway_config.py`, `.env.railway.template`, `health_server.py`, `migrate_to_postgres.py`, `test_migration.py`, `test_docker.sh`, `test_docker_local.sh`, `run_tests.sh`, `.railwayignore`), the old setup scripts `deployment/hetzner_setup.sh`, `setup_env.sh`, `backup_db.sh` (superseded by `scripts/backup_db.py` + `nts-backup.timer`), `deployment/setup_ibgateway_hetzner.sh` (IBC 3.18 / `/opt/ibc`; the VPS runs IBC 3.23 in `/opt/ibc-3.23`), `docs/DEPLOYMENT_CHECKLIST.md`.
+- **Moved**: `deployment/nts-mcp.service` → `deployment/systemd/`.
+- **`docs/DEPLOYMENT.md`** rewritten for the VPS: paths, services, deploy rules, deploy / restart (incl. `nts-api` + `nts-mcp` after a `config/sessions.py` change) / rollback, read-only checks without the `sqlite3` CLI, `--now` vs `--execute`.
+- **Docs fixed**: README (Railway badges and production section, scheduler examples now show `--execute`, project tree), SETUP_GUIDE / HOW_TO_USE / TROUBLESHOOTING / RUNBOOK (cron and Railway steps → systemd on the VPS), DEVELOPMENT tree, `notifications/README.md` (`--notify` does not exist), `deployment/systemd/README.md` (python instead of `sqlite3`, restart rule), `.env.docker` (no `ACCOUNT_BALANCE`), docker-compose header; DATA_PATHS / DATA_INTEGRITY / SHADOW_STRATEGY_BOOK carry a note that their session times are summer-2026 UTC. `--daemon` help text no longer says "UTC".
+- **No runtime change**: nothing the daemon, API, MCP or timers import was removed. Remaining cleanup (code, earnings collectors, pre-VPS operator docs) is listed under C8 in `docs/ROADMAP_NTS.md`.
+
 ### 2026-12-10 — Stop and take-profit rest at IBKR (B5, PR 14)
 
 - **Problem (audit)**: the only stop of an open position was the PositionManager loop — yfinance price every 60 s, market SELL below the stop. Daemon down, Gateway connection lost or feed stale meant no stop at all.

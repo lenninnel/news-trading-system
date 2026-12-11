@@ -39,8 +39,8 @@ print('Degraded circuits: ', degraded_circuits  or 'none')
 print('Active fallbacks:  ', degraded_fallbacks or 'none')
 "
 
-# Option C: Railway dashboard (cloud)
-railway logs --service worker --tail 20
+# Option C: daemon journal on the VPS
+ssh trading-vps 'journalctl --user -u nts-trading -n 50 --no-pager'
 ```
 
 **What to look for:**
@@ -318,9 +318,6 @@ BACKUP="backups/monthly_$(date +%Y%m).db"
 mkdir -p backups
 sqlite3 news_trading.db ".backup $BACKUP"
 echo "Monthly backup: $BACKUP ($(du -sh $BACKUP | cut -f1))"
-
-# If on Railway with PostgreSQL, use pg_dump
-# pg_dump $DATABASE_URL > backups/monthly_$(date +%Y%m).sql
 ```
 
 ---
@@ -359,9 +356,8 @@ sleep 5
 python3 scheduler/daily_runner.py --now --no-execute   # test run first
 streamlit run dashboard/app.py &
 
-# Railway (cloud)
-railway service restart worker
-railway service restart dashboard
+# VPS (production)
+ssh trading-vps 'systemctl --user restart nts-trading nts-dashboard'
 ```
 
 **Step 4: Verify recovery**
@@ -433,7 +429,7 @@ print(FallbackCoordinator.get_status())
 | Trade based on Level 3 cached news | Acceptable — but add `prefer_cached_over_fallback: true` to watchlist.yaml |
 | Trade based on sentiment only (technical N/A) | Review `technical_agent.py` fallback config |
 | Wrong signal direction | Check if Anthropic was using rule-based fallback (`degraded: True`) |
-| Position size too large | Verify Kelly fraction cap and `ACCOUNT_BALANCE` setting |
+| Position size too large | Verify Kelly fraction cap and the account balance the session used (`risk_calculations.account_balance`, from IBKR) |
 | All looks correct | False alarm — deactivate kill switch |
 
 **Step 5: Reactivate when resolved**
@@ -544,15 +540,11 @@ Add to crontab (`crontab -e`):
   find backups/ -name "news_trading_*.db" -mtime +30 -delete
 ```
 
-### Railway PostgreSQL backup (cloud)
+### VPS backups (production)
 
-```bash
-# Manual pg_dump (requires DATABASE_URL)
-pg_dump $DATABASE_URL > backups/pg_$(date +%Y%m%d).sql
-
-# Restore
-psql $DATABASE_URL < backups/pg_YYYYMMDD.sql
-```
+`nts-backup.timer` (00:30 UTC) and `nts-backup-lab.timer` (03:30 UTC) run
+`scripts/backup_db.py`; the watchdog checks the newest backup is < 26 h old.
+See `deployment/systemd/README.md`.
 
 ### Backup verification
 

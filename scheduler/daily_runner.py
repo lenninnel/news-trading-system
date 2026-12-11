@@ -1686,7 +1686,7 @@ _BALANCE_SNAPSHOT_MAX_AGE = SNAPSHOT_MAX_AGE
 _snapshot_age = snapshot_age
 
 
-# ── EOD summary (shared by daemon + track.py --eod) ──────────────────
+# ── EOD summary (daemon) ─────────────────────────────────────────────
 
 def send_eod_summary(tg, batch: dict, tickers: list[str]) -> None:
     """
@@ -1870,7 +1870,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--daemon",
         action="store_true",
         default=False,
-        help="Run as a daemon with 4 scheduled runs/day (weekdays, UTC).",
+        help="Run as a daemon on the session plan in config/sessions.py (exchange time).",
     )
     return parser.parse_args(argv)
 

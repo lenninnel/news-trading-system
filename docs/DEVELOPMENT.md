@@ -55,8 +55,7 @@ news-trading-system/
 │   └── coordinator.py           # Pipeline wiring — the "main brain"
 │
 ├── scheduler/
-│   ├── daily_runner.py          # Daemon / cron scheduler
-│   └── install_cron.sh          # Cron installation helper
+│   └── daily_runner.py          # Daemon (sessions) and --now runs
 │
 ├── storage/
 │   └── database.py              # SQLite persistence (10 tables)

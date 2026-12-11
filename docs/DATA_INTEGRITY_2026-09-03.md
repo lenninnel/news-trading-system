@@ -1,5 +1,7 @@
 # Data integrity in the execution path — 2026-09-03
 
+> Note (2026-12-11): session times in this document are UTC as they were in summer 2026. Since B7 (2026-12-09) sessions are defined in exchange time (`config/sessions.py`); in winter the US sessions fire one hour later in UTC.
+
 Three logging / integrity changes on the execution path. No change to
 signal selection (ClusterDetector) or to level logic; the F2 gate keeps
 its rules so the Wilder-ATR effect (4a4bbe7, live 2026-09-01) stays

@@ -55,11 +55,11 @@ telegram:
 ### Scheduler (recommended)
 
 ```bash
-# Run immediately with notifications
-python3 scheduler/daily_runner.py --now --notify
+# Run immediately (analysis only; Telegram is used when configured)
+python3 scheduler/daily_runner.py --now
 
-# Daemon mode with notifications
-python3 scheduler/daily_runner.py --notify
+# Daemon mode (production: systemd unit nts-trading on the VPS)
+python3 scheduler/daily_runner.py --daemon
 ```
 
 ### CLI (single ticker)

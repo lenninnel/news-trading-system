@@ -1,4 +1,4 @@
-# NTS – Arbeitsplan nach dem Audit (Stand 2026-12-10)
+# NTS – Arbeitsplan nach dem Audit (Stand 2026-12-11)
 
 Rahmen: NTS läuft als Übungsfeld für Ausführung und Betrieb (Entscheidung nach dem Audit,
 Durchsicht abgeschlossen 2026-11-17). Kein Feilen an Signalen/Strategien, keine neue
@@ -8,6 +8,25 @@ Merge, nach Deploy Wirkung prüfen. Deploys außerhalb der US-Sitzung.
 Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrieb).
 
 ## Erledigt
+- B5 Stop und Take-Profit als Orders bei IBKR: PR 14, gemergt 2026-12-11. Deployt
+  2026-12-11 12:40 UTC (VPS auf 3284b50, Rücksprung e201a76, BROKER_EXIT_ORDERS=true,
+  nts-trading neu gestartet, Log „exit orders rest at IBKR“, Tabelle exit_order_fills da).
+  Geprüft 2026-12-11: 14:30:59 UTC Stop 340,61 + Take-Profit 378,14 für AAPL 74 Stück als
+  OCA-Paar gesetzt (orderId 677/678, clientId 10), Telegram „🛡 Exit orders at IBKR“.
+  14:31:27 löste der Stop aus (Eröffnung 341,46, Stop = ursprünglicher Stop-Loss des
+  Kaufs vom 09.12., Position stand schon bei −3,4 %): 74 @ 340,57, IBKR strich den
+  Take-Profit selbst, trade_history id 406, Telegram „🔴 Stop-loss hit“, danach keine
+  offenen Exit-Orders. Realisiert −948,24 USD (Paper).
+  Entscheidungen Lenni 2026-12-10: normaler Stop (STP, GTC), dessen Preis NTS beim
+  Nachziehen anhebt (Regel „ab +2 %, mindestens +1 %“ bleibt); Take-Profit als LMT im
+  selben OCA-Paar; nur reguläre Handelszeit; 60-s-Überwachung bleibt als Sicherheitsnetz
+  (setzt fehlende Orders, bucht deren Ausführungen, räumt Orders ohne Position weg,
+  verkauft nur noch selbst, wenn IBKR die Orders ablehnt). Alle Exit-Orders gehören der
+  PositionManager-Verbindung (clientId 10); Sitzungs-Verkäufe lassen sie vorher
+  streichen. position_metadata wird beim Buchen der Broker-Ausführung gelöscht (Lücke
+  aus A4a). Schalter BROKER_EXIT_ORDERS (Standard aus), Werkzeug scripts/exit_orders.py,
+  Doku docs/EXIT_ORDERS_2026-12-10.md. Noch offen: Abgleich am Abend des 11.12. muss die
+  Stop-Ausführung ohne Abweichung zeigen.
 - B7 Zeitzonen: gemergt in main als PR 10 (2026-12-09). Sitzungen in Börsenzeit,
   Sommerwerte beibehalten (Entscheidung 2026-12-09): XETRA_PRE 08:45 / XETRA_OPEN 09:00
   Berlin; PREMARKET_SCAN 09:00, US_PRE 09:15, PEAD_OPEN 09:45, US_OPEN 10:30, MIDDAY
@@ -43,54 +62,35 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- B5 Stop und Take-Profit als Orders bei IBKR: PR 14 (2026-12-10), Deploy steht aus.
-  Entscheidungen Lenni 2026-12-10: normaler Stop (STP, GTC), dessen Preis NTS beim
-  Nachziehen anhebt (Regel „ab +2 %, mindestens +1 %“ bleibt); Take-Profit als LMT im
-  selben OCA-Paar; nur reguläre Handelszeit; 60-s-Überwachung bleibt als Sicherheitsnetz
-  (setzt fehlende Orders, bucht deren Ausführungen, räumt Orders ohne Position weg,
-  verkauft nur noch selbst, wenn IBKR die Orders ablehnt). Alle Exit-Orders gehören der
-  PositionManager-Verbindung (clientId 10); Sitzungs-Verkäufe lassen sie vorher
-  streichen. position_metadata wird beim Buchen der Broker-Ausführung gelöscht (Lücke
-  aus A4a). Schalter BROKER_EXIT_ORDERS (Standard aus), Werkzeug scripts/exit_orders.py,
-  Doku docs/EXIT_ORDERS_2026-12-10.md. Nur gegen ein nachgebautes Gateway getestet:
-  erste echte Platzierung im Paper-Konto ist die Deploy-Prüfung. Danach offen: erste
-  echte Stop-/TP-Ausführung beobachten (Telegram, trade_history, Abgleich am Abend).
+- C8a Doku und tote Dateien: PR 15 (2026-12-11).
 
 ## Offen, in dieser Reihenfolge
 1. C8 Aufräumen in drei PRs (Entscheidung Lenni 2026-12-10; ungenutzte Skripte werden
-   gelöscht, nicht archiviert):
-   C8a Doku und tote Dateien, C8b alte Earnings-Sammler neben D9 (Verdikt, dann
-   abschalten oder in D9 aufgehen lassen), C8c coordinator.py in Signal/Ausführung
-   trennen, Pipeline-Kopien auf eine, Kelly-Zweig/VaR raus (zuletzt, eigener Deploy).
-   Umfang insgesamt: coordinator.py in Signal/Ausführung trennen, Pipeline-
-   Kopien auf eine, tote Zeilen löschen, Kelly-Zweig/VaR raus, README/Architektur an Code.
-   Gesammelt: track.py entfernen; PortfolioManager-CLI-Warnungen (Sektor-% relativ zu
-   Positionen statt Konto); Berichtsmethoden ohne Aufrufer (get_diversification_metrics,
-   get_correlation_matrix, check_risk_limits, rebalance_if_needed, capacity_summary);
-   position_metadata.entry_price ungelesen; scripts/clean_ghost_trades.py; Railway-Reste
-   (ACCOUNT_BALANCE in deployment/, docs/, .env.docker); install_cron.sh; Doku zeigt
-   --now ohne --execute; deployment/nts-mcp.service außerhalb deployment/systemd/;
-   VPS-Units nts-earnings-probe.service/.timer ohne Repo-Gegenstück.
-   Aus B7: WEEKLY_JOBS (SECTOR_CORRELATION So 06:00) und die
-   Watchdog-Stunden (Heartbeat 06, OHLC 23) bleiben bewusst UTC, ältere Doku
-   (DATA_PATHS, DATA_INTEGRITY, SHADOW_STRATEGY_BOOK) nennt Sitzungen in UTC.
-   Aus D9: zwei ältere Earnings-Sammler überschneiden sich mit D9, die Q2-Quellen-Eval
-   (scripts/earnings_source_eval.py + _yf_eval_fetch.py, eigene DB
-   earnings_source_eval.db, Verdikt seit 2026-11-20 fällig) und der Benzinga-T-1-Abzug
-   Q-013 (capture_preann_estimates.py, Tabelle in news_trading.db): prüfen, ob sie noch
-   laufen, Verdikt schreiben, dann abschalten oder in D9 aufgehen lassen;
-   deployment/nts-earnings-eval-*.service/.timer liegen außerhalb deployment/systemd/
-   und fehlen in dessen README; backup_db.py sichert nur eine DB pro Lauf, und
-   im Repo gibt es keine Sicherung für earnings_source_eval.db.
-   Aus dem Deploy 2026-12-09: deployment/systemd/README.md nutzt `sqlite3`, das auf dem
-   VPS nicht installiert ist (Prüfung per python3 -c mit mode=ro); im Repo-Ordner auf
-   dem VPS liegt eine leere news_trading.db ohne Tabellen (echte DB:
-   ~/trading-data/news_trading.db); nts-mcp/nts-api laden config/sessions.py nur beim
-   Start, bei Planänderungen mit neu starten (fehlt in der Deploy-Doku).
-   Aus B5: monitoring/price_monitor.py ist ein zweiter, älterer Stop-Wächter mit
-   eigenem Verkaufspfad (prüfen, ob er noch gestartet wird, sonst entfernen);
-   deployment/setup_ibgateway_hetzner.sh ist veraltet (IBC 3.18, /opt/ibc; live läuft
-   /opt/ibc-3.23); IBKRTrader.is_market_open prüft die Marktzeit nicht wirklich.
+   gelöscht, nicht archiviert). C8a Doku und tote Dateien siehe „In Arbeit“.
+   C8b alte Earnings-Sammler neben D9: die Q2-Quellen-Eval (scripts/earnings_source_eval.py
+   + _yf_eval_fetch.py, eigene DB earnings_source_eval.db, Verdikt seit 2026-11-20 fällig)
+   und der Benzinga-T-1-Abzug Q-013 (capture_preann_estimates.py, Tabelle in
+   news_trading.db): prüfen, ob sie noch laufen, Verdikt schreiben, dann abschalten oder
+   in D9 aufgehen lassen; deployment/nts-earnings-eval-*.service/.timer liegen außerhalb
+   deployment/systemd/ und fehlen in dessen README; VPS-Units
+   nts-earnings-probe.service/.timer ohne Repo-Gegenstück; backup_db.py sichert nur eine
+   DB pro Lauf, keine Sicherung für earnings_source_eval.db.
+   C8c Code (zuletzt, eigener Deploy): coordinator.py in Signal/Ausführung trennen,
+   Pipeline-Kopien auf eine, tote Zeilen löschen, Kelly-Zweig/VaR raus;
+   PortfolioManager-CLI-Warnungen (Sektor-% relativ zu Positionen statt Konto);
+   Berichtsmethoden ohne Aufrufer (get_diversification_metrics, get_correlation_matrix,
+   check_risk_limits, rebalance_if_needed, capacity_summary); position_metadata.entry_price
+   ungelesen; scripts/clean_ghost_trades.py (läuft noch bei jedem Daemon-Start und in
+   entrypoint.sh, daher Code-Änderung); Railway-Reste im Code (RAILWAY_*-Variablen in
+   scheduler/daily_runner.py, /data-Pfad in storage/database.py, api/main.py,
+   clean_ghost_trades.py, Standard-URL in mcp_server/server.py);
+   IBKRTrader.is_market_open prüft die Marktzeit nicht wirklich.
+   Noch offen aus C8a, braucht Lennis Entscheidung: Betriebs-Doku aus der Zeit vor dem
+   VPS (RUNBOOK, OPERATIONS, TROUBLESHOOTING, COST_MONITORING, USER_MANUAL, SETUP_GUIDE,
+   HOW_TO_USE; lokaler Betrieb, sqlite3-CLI, Railway-Kosten) überarbeiten oder löschen;
+   README/ARCHITECTURE an den Code. Repo-Ordner auf dem VPS: leere news_trading.db mit
+   -wal/-shm, also öffnet ein Prozess sie noch (Pfad-Default „news_trading.db“ relativ);
+   herausfinden welcher, dann Datei löschen.
 2. B6 zweite Kursquelle: neu zuschneiden. Lenni hat kein IBKR-Marktdaten-Abo
    (2026-12-10), IBKR liefert also nur verzögerte Kurse. Seit B5 löst IBKR Stop und
    Take-Profit selbst aus; yfinance bestimmt nur noch das Nachziehen des Stops und die
