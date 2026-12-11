@@ -11,7 +11,12 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - B5 Stop und Take-Profit als Orders bei IBKR: PR 14, gemergt 2026-12-11. Deployt
   2026-12-11 12:40 UTC (VPS auf 3284b50, Rücksprung e201a76, BROKER_EXIT_ORDERS=true,
   nts-trading neu gestartet, Log „exit orders rest at IBKR“, Tabelle exit_order_fills da).
-  Prüfung nach US-Eröffnung: B5_CHECK.
+  Geprüft 2026-12-11: 14:30:59 UTC Stop 340,61 + Take-Profit 378,14 für AAPL 74 Stück als
+  OCA-Paar gesetzt (orderId 677/678, clientId 10), Telegram „🛡 Exit orders at IBKR“.
+  14:31:27 löste der Stop aus (Eröffnung 341,46, Stop = ursprünglicher Stop-Loss des
+  Kaufs vom 09.12., Position stand schon bei −3,4 %): 74 @ 340,57, IBKR strich den
+  Take-Profit selbst, trade_history id 406, Telegram „🔴 Stop-loss hit“, danach keine
+  offenen Exit-Orders. Realisiert −948,24 USD (Paper).
   Entscheidungen Lenni 2026-12-10: normaler Stop (STP, GTC), dessen Preis NTS beim
   Nachziehen anhebt (Regel „ab +2 %, mindestens +1 %“ bleibt); Take-Profit als LMT im
   selben OCA-Paar; nur reguläre Handelszeit; 60-s-Überwachung bleibt als Sicherheitsnetz
@@ -20,9 +25,8 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
   PositionManager-Verbindung (clientId 10); Sitzungs-Verkäufe lassen sie vorher
   streichen. position_metadata wird beim Buchen der Broker-Ausführung gelöscht (Lücke
   aus A4a). Schalter BROKER_EXIT_ORDERS (Standard aus), Werkzeug scripts/exit_orders.py,
-  Doku docs/EXIT_ORDERS_2026-12-10.md. Nur gegen ein nachgebautes Gateway getestet:
-  erste echte Platzierung im Paper-Konto ist die Deploy-Prüfung. Danach offen: erste
-  echte Stop-/TP-Ausführung beobachten (Telegram, trade_history, Abgleich am Abend).
+  Doku docs/EXIT_ORDERS_2026-12-10.md. Noch offen: Abgleich am Abend des 11.12. muss die
+  Stop-Ausführung ohne Abweichung zeigen.
 - B7 Zeitzonen: gemergt in main als PR 10 (2026-12-09). Sitzungen in Börsenzeit,
   Sommerwerte beibehalten (Entscheidung 2026-12-09): XETRA_PRE 08:45 / XETRA_OPEN 09:00
   Berlin; PREMARKET_SCAN 09:00, US_PRE 09:15, PEAD_OPEN 09:45, US_OPEN 10:30, MIDDAY
