@@ -3,8 +3,8 @@ version: "3.9"
 # ══════════════════════════════════════════════════════════════════
 #  Local development — dashboard only
 #
-#  The production system runs on Railway (single Dockerfile, SQLite
-#  on a persistent volume).  This compose file is for local dev only.
+#  Production runs on a Hetzner VPS as systemd units (docs/DEPLOYMENT.md).
+#  This compose file is for local dev only.
 #
 #  Quick start:
 #    cp .env.example .env          # copy template (fill in API keys)

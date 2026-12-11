@@ -1,5 +1,7 @@
 # Datenpfade und ehrliches Logging — 2026-09-23
 
+> Hinweis (2026-12-11): Sitzungszeiten in diesem Dokument sind UTC-Zeiten aus dem Sommer 2026. Seit B7 (2026-12-09) sind die Sitzungen in Börsenzeit definiert (`config/sessions.py`); im Winter feuern die US-Sitzungen eine Stunde später in UTC.
+
 Jede Komponente nutzt die richtigen Daten zum richtigen Zeitpunkt und sagt
 nachvollziehbar, welche. Ein Deploy-Thema, keine Strategieänderung: Schwellen,
 Strategien und die D3-Aufteilung (Indikatoren aus dem `daily_ohlc`-Store,

@@ -5,8 +5,6 @@ A multi-agent AI system that monitors financial news, analyses technical indicat
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-202%20passed-brightgreen)](tests/)
-[![Project Status](https://img.shields.io/badge/status-Production%20Ready%20%E2%9C%85-brightgreen)](docs/DEPLOYMENT_CHECKLIST.md)
-[![Deploy on Railway](https://railway.app/button.svg)](docs/DEPLOYMENT.md)
 
 ---
 
@@ -95,17 +93,17 @@ python main.py AAPL --execute --notify
 ### Daily scheduler
 
 ```bash
-# Run the full watchlist once immediately (great for cron jobs)
+# Analyse the watchlist once, now (analysis only — the default)
 python3 scheduler/daily_runner.py --now
 
-# Run as a daemon (fires at schedule.time in watchlist.yaml every weekday)
-python3 scheduler/daily_runner.py
+# Same, and send orders to the broker
+python3 scheduler/daily_runner.py --now --execute
 
 # Override watchlist and balance for a single run
-python3 scheduler/daily_runner.py --now --watchlist AAPL NVDA TSLA --balance 50000
+python3 scheduler/daily_runner.py --now --watchlist AAPL,NVDA,TSLA --balance 50000
 
-# Analysis only — no paper trades
-python3 scheduler/daily_runner.py --now --no-execute
+# Daemon: sessions from config/sessions.py (on the VPS: systemd unit nts-trading)
+python3 scheduler/daily_runner.py --daemon
 ```
 
 ### Stock screener
@@ -341,8 +339,7 @@ news-trading-system/
 ├── orchestrator/
 │   └── coordinator.py       # Pipeline wiring
 ├── scheduler/
-│   ├── daily_runner.py      # Daemon / cron scheduler
-│   └── install_cron.sh      # Cron setup helper
+│   └── daily_runner.py      # Daemon (sessions) and --now runs
 ├── storage/
 │   └── database.py          # SQLite persistence (10 tables)
 ├── tests/                   # Unit tests
@@ -371,71 +368,20 @@ news-trading-system/
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Contributors | Code structure, adding agents, testing, git workflow |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | Operators | Daily/weekly/monthly tasks, emergency procedures |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Operators | Common issues, diagnostic commands, escalation guide |
-| [docs/COST_MONITORING.md](docs/COST_MONITORING.md) | Operators | API costs, Railway.app pricing, free-tier tips |
-| [docs/DEPLOYMENT_CHECKLIST.md](docs/DEPLOYMENT_CHECKLIST.md) | DevOps | Pre/post-deployment verification checklist |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | DevOps | Railway.app and Docker deployment guide |
+| [docs/COST_MONITORING.md](docs/COST_MONITORING.md) | Operators | API costs |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Operators | VPS deployment: deploy, restart, rollback, checks |
+| [docs/ROADMAP_NTS.md](docs/ROADMAP_NTS.md) | All | Current work plan |
 | [docs/SESSION_SUMMARY_2026-02-18.md](docs/SESSION_SUMMARY_2026-02-18.md) | All | Full build session retrospective, stats, roadmap |
 
 ---
 
-## Getting Started in Production
+## Production
 
-Moving from local development to a production deployment takes about 30 minutes. Here's the condensed path:
-
-### 1. Verify everything works locally
-
-```bash
-# Run the full test suite — must be 202/202 green
-python3 -m pytest tests/ -q
-
-# Smoke test: single ticker, no execution
-python3 main.py AAPL --no-execute
-```
-
-### 2. Work through the deployment checklist
-
-Open [docs/DEPLOYMENT_CHECKLIST.md](docs/DEPLOYMENT_CHECKLIST.md) and check off every item before pushing. Key gates:
-
-```bash
-# Environment variables
-python3 -c "import os; print('Keys set:', bool(os.environ.get('ANTHROPIC_API_KEY')), bool(os.environ.get('NEWSAPI_KEY')))"
-
-# Database healthy
-python3 -c "from storage.database import Database; Database(); print('DB OK')"
-
-# Kill switch works
-python3 main.py --kill-switch status
-```
-
-### 3. Deploy to Railway.app (recommended)
-
-```bash
-railway login
-railway link
-railway variables set ANTHROPIC_API_KEY=<key> NEWSAPI_KEY=<key>
-git push origin main   # triggers auto-deploy
-```
-
-Full deployment steps: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
-
-### 4. Set up monitoring and alerting
-
-```bash
-# Telegram alerts (optional but recommended)
-railway variables set TELEGRAM_BOT_TOKEN=<token> TELEGRAM_CHAT_ID=<id>
-
-# Verify a test message arrives
-curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
-  -d "chat_id=$TELEGRAM_CHAT_ID&text=Production+deployed+✓"
-```
-
-### 5. Ongoing operations
-
-| Reference | Use for |
-|---|---|
-| [docs/RUNBOOK.md](docs/RUNBOOK.md) | Daily/weekly tasks, emergency procedures |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Diagnosing and fixing common issues |
-| [docs/COST_MONITORING.md](docs/COST_MONITORING.md) | Tracking API and infrastructure spend |
+NTS runs on one Hetzner VPS as systemd user units next to IB Gateway (paper
+account). How to deploy, restart, roll back and check it:
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Alerts and what each one means:
+[docs/ALERTING.md](docs/ALERTING.md). Work plan:
+[docs/ROADMAP_NTS.md](docs/ROADMAP_NTS.md).
 
 ### API fallback resilience
 

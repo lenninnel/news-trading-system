@@ -1,12 +1,13 @@
 """A1b — no default account balance in manual runs or in the sizing path.
 
-1. main.py / track.py / daily_runner --now: balance from IBKR NetLiquidation,
+1. main.py / daily_runner --now: balance from IBKR NetLiquidation,
    else the newest IBKR snapshot < 24 h, else abort; --balance only explicit.
 2. daily_runner --now is analysis-only unless --execute.
 3. account_balance is a required argument (Coordinator, run_batch,
    run_batch_sync, RiskAgent.calculate_atr_stops).
 4. PortfolioManager without a balance refuses every new position.
-5. track.py daily summary: portfolio value from the IBKR snapshot.
+5. Telegram daily summary renders the IBKR portfolio value or "unavailable"
+   (track.py, its only caller, removed in C8a 2026-12-11).
 """
 
 from __future__ import annotations
@@ -202,43 +203,6 @@ class TestDailyRunnerNow:
         assert "--execute" in text and "NetLiquidation" in text
 
 
-class TestTrackCli:
-    def _main(self, argv, balance=(271_095.71, "ibkr:NetLiquidation")):
-        import track
-        captured = {}
-
-        async def fake_run_batch(tickers, **kwargs):
-            captured.update(kwargs)
-            return _batch()
-
-        resolver = MagicMock(return_value=balance)
-        with patch.object(track, "run_batch", fake_run_batch), \
-             patch.object(track, "balance_or_exit", resolver):
-            track.main(argv)
-        return captured, resolver
-
-    def test_parser_has_no_balance_default(self):
-        import track
-        assert track._parse_args([]).balance is None
-
-    def test_balance_comes_from_the_resolver(self):
-        captured, resolver = self._main(["--watchlist", "AAPL", "--no-execute"])
-        resolver.assert_called_once_with(None)
-        assert captured["account_balance"] == 271_095.71
-
-    def test_without_balance_track_aborts(self, tmp_path):
-        import track
-        run_batch = AsyncMock()
-        with patch.object(track, "run_batch", run_batch), \
-             patch("storage.database.Database", return_value=_db(tmp_path)), \
-             patch("execution.broker_factory.create_trader",
-                   side_effect=ConnectionError("no gateway")):
-            with pytest.raises(SystemExit) as exc:
-                track.main(["--watchlist", "AAPL"])
-        assert exc.value.code == 2
-        run_batch.assert_not_called()
-
-
 class TestMainCli:
     def _run(self, argv, balance=(271_095.71, "ibkr:NetLiquidation")):
         import main as main_mod
@@ -329,9 +293,8 @@ class TestAccountBalanceIsRequired:
         import main
         import orchestrator.coordinator
         import scheduler.daily_runner
-        import track
         for mod in (agents.risk_agent, execution.portfolio_manager, main,
-                    orchestrator.coordinator, scheduler.daily_runner, track):
+                    orchestrator.coordinator, scheduler.daily_runner):
             src = inspect.getsource(mod)
             assert "= 10_000.0" not in src, mod.__name__
             assert "default=10_000.0" not in src, mod.__name__
@@ -394,40 +357,10 @@ class TestPortfolioManagerWithoutBalance:
             assert PortfolioManager(db_path=":memory:")._balance == 0.0
 
 
-# ── 5. track.py daily summary ────────────────────────────────────────
+# ── 5. Telegram daily summary ────────────────────────────────────────
 
 
-class TestTrackDailySummary:
-    def _summary(self, db, results):
-        import track
-        tg = MagicMock()
-        batch = {"results": results, "success_count": len(results), "fail_count": 0}
-        with patch("storage.database.Database", return_value=db):
-            track._send_notifications(tg, batch, [r["ticker"] for r in results])
-        return tg.send_daily_summary.call_args.kwargs
-
-    def test_portfolio_value_is_the_ibkr_snapshot_not_the_sizing_balance(self, tmp_path):
-        db = _db(tmp_path, age_hours=1, value=271_095.71)
-        kwargs = self._summary(db, [{
-            "ticker": "AAPL", "combined_signal": "HOLD", "confidence": 0.1,
-            "account_balance": 25_000.0,   # explicit --balance used for sizing
-        }])
-        assert kwargs["portfolio_value"] == 271_095.71
-        assert kwargs["portfolio_as_of"]
-
-    def test_without_snapshot_the_value_is_unknown(self, tmp_path):
-        kwargs = self._summary(_db(tmp_path), [{
-            "ticker": "AAPL", "combined_signal": "HOLD", "confidence": 0.1,
-            "account_balance": 10_000.0,
-        }])
-        assert kwargs["portfolio_value"] is None
-
-    def test_other_source_snapshot_is_ignored(self, tmp_path):
-        kwargs = self._summary(_db(tmp_path, age_hours=1, source="manual"), [{
-            "ticker": "AAPL", "combined_signal": "HOLD", "confidence": 0.1,
-        }])
-        assert kwargs["portfolio_value"] is None
-
+class TestTelegramDailySummary:
     def test_telegram_renders_value_and_unknown(self):
         from notifications.telegram_bot import TelegramNotifier
         tg = TelegramNotifier(bot_token="x", chat_id="y")

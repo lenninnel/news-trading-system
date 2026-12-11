@@ -196,7 +196,7 @@ Escalate if `PRAGMA integrity_check` returns anything other than `ok` — restor
 ## 4. Out of Memory
 
 ### Symptoms
-- Process killed by OS (`OOMKilled` in Railway logs)
+- Process killed by OS (`journalctl --user -u nts-trading` shows `oom-kill`)
 - Dashboard slow or unresponsive
 - Python `MemoryError` in logs
 
@@ -232,7 +232,6 @@ sqlite3 news_trading.db \
 | Many tickers in watchlist | Reduce watchlist to ≤ 10 tickers in `config/watchlist.yaml` |
 | Old DB rows accumulating | Archive rows older than 90 days (see RUNBOOK.md § Monthly Tasks) |
 | Streamlit + yfinance both loaded | Separate dashboard process from scheduler |
-| Railway free tier RAM (512 MB) | Upgrade to Hobby plan or reduce concurrent agents |
 
 ### When to escalate
 If OOM occurs on a watchlist of fewer than 5 tickers with an empty cache, the issue is likely in a third-party library (yfinance, pandas). Open an issue with the full traceback.
@@ -273,7 +272,7 @@ sqlite3 news_trading.db \
 | Wrong `TELEGRAM_CHAT_ID` | Send `/start` to your bot, then: `curl https://api.telegram.org/bot$TOKEN/getUpdates` to find chat ID |
 | `telegram.enabled: false` | Set to `true` in `config/watchlist.yaml` |
 | Bot was blocked | Unblock the bot in your Telegram app |
-| Railway env vars missing | `railway variables set TELEGRAM_BOT_TOKEN=...` |
+| Env vars missing | Set them in `~/news-trading-system/.env` on the VPS, then `systemctl --user restart nts-trading` |
 | Bot not started by user | Message the bot first with `/start` |
 
 ### When to escalate
@@ -291,18 +290,12 @@ If `curl` returns `{"ok":true}` but messages still don't arrive, the issue is in
 ### Diagnostic commands
 
 ```bash
-# Check if cron job is installed
-crontab -l | grep daily_runner
+# Is the daemon running? (on the VPS)
+systemctl --user is-active nts-trading
+journalctl --user -u nts-trading -n 100 --no-pager
 
-# Check if daemon process is running
-ps aux | grep daily_runner
-
-# Check last log entry
-ls -lt scheduler/logs/ | head -3
-tail -50 scheduler/logs/$(ls -t scheduler/logs/ | head -1)
-
-# Check Railway worker logs (cloud deployment)
-railway logs --service worker --tail 100
+# Which sessions claimed their slot today (read-only)
+python3 -c "import sqlite3; c=sqlite3.connect('file:/home/trading/trading-data/news_trading.db?mode=ro', uri=True); print(c.execute('SELECT session, run_date, started_at FROM session_runs ORDER BY started_at DESC LIMIT 10').fetchall())"
 
 # Run manually to verify it works
 python3 scheduler/daily_runner.py --now --no-execute
@@ -312,11 +305,9 @@ python3 scheduler/daily_runner.py --now --no-execute
 
 | Cause | Fix |
 |---|---|
-| Cron not installed | `bash scheduler/install_cron.sh` |
-| Daemon crashed | `python3 scheduler/daily_runner.py` (restart daemon) |
-| Railway worker stopped | Redeploy: `railway up` |
-| Wrong time zone | Check `schedule.time` in `watchlist.yaml` — it's local machine time |
-| Weekend (weekdays_only: true) | Expected — scheduler skips Sat/Sun |
+| Daemon stopped / crashed | `systemctl --user restart nts-trading` (the watchdog alerts on this) |
+| Wrong time | Sessions are in exchange time, `config/sessions.py`; EOD is 22:45 UTC |
+| Weekend or NYSE holiday | Expected — US sessions follow `data/market_calendar.py` |
 
 ---
 
@@ -372,7 +363,7 @@ print(f'Price: {r.price}  Source: {r.source}  Level: {r.level}  Fresh: {r.is_fre
 | Circuit breaker stuck open after reset | Open GitHub issue with log excerpt |
 | `PRAGMA integrity_check` fails | Restore from backup immediately — see RUNBOOK.md |
 | All 4 fallback levels fail simultaneously | Network outage — wait and retry in 30 min |
-| Railway OOMKilled repeatedly on small watchlist | Upgrade plan or open GitHub issue |
+| OOM kills repeatedly on a small watchlist | Check memory on the VPS (`free -m`), open a GitHub issue |
 | Unexpected trades in paper portfolio | Activate kill switch → investigate combined_signals table |
 
 ### Collecting diagnostic info for a bug report

@@ -120,24 +120,15 @@ Opens at [http://localhost:8501](http://localhost:8501). Four pages:
 
 ---
 
-## Checking the Cron Job
+## Checking the Daemon
+
+The daemon runs on the VPS as the systemd user unit `nts-trading`:
 
 ```bash
-# Verify the cron entry is installed
-crontab -l
-
-# Check the latest log output
-cat logs/daily_runner.log
-
-# Follow the log in real time
-tail -f logs/daily_runner.log
+ssh trading-vps 'systemctl --user is-active nts-trading && journalctl --user -u nts-trading -n 50 --no-pager'
 ```
 
-If `crontab -l` shows nothing, install it:
-
-```bash
-bash scheduler/install_cron.sh
-```
+The watchdog sends a status block to Telegram every day at 06:00 UTC.
 
 ---
 

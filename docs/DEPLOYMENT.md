@@ -1,367 +1,112 @@
 # Deployment Guide
 
-## Architecture
+NTS runs on one Hetzner VPS (`ssh trading-vps`, user `trading`) as systemd
+**user** units next to IB Gateway (IBC 3.23, `/opt/ibc-3.23`). There is no
+cloud deployment any more: the Railway / Render / PostgreSQL setup this file
+used to describe was removed in C8a (2026-12-11).
 
-| Service | Purpose | Port | Railway service name |
-|---------|---------|------|---------------------|
-| `web` | Streamlit dashboard | `$PORT` (auto) | `web` |
-| `health` | FastAPI `/health` API | `8080` | `health` |
-| `worker` | Scheduler daemon (daily runs) | — | `worker` |
-| `monitor` | Price alert daemon | — | `monitor` |
-| `postgres` | PostgreSQL database | 5432 | Railway plugin |
+| Path on the VPS | What |
+|---|---|
+| `~/news-trading-system` | repo checkout (branch `main`), `.venv`, `.env` |
+| `~/trading-data/news_trading.db` | live SQLite DB (`DB_PATH` in `.env`) |
+| `~/trading-data/finance_lab.db` | D9 data collection (`FINANCE_LAB_DB`) |
+| `~/.config/systemd/user/` | unit files; repo copies in `deployment/systemd/` |
 
-The **web** and **health** services are HTTP services (publicly reachable).
-**worker** and **monitor** are background processes with no public port.
+## Services
 
----
+| Unit | Purpose |
+|---|---|
+| `nts-trading` | scheduler daemon: sessions from `config/sessions.py`, PositionManager (exit orders at IBKR, `docs/EXIT_ORDERS_2026-12-10.md`), EOD reconciliation |
+| `nts-api` | FastAPI on 8001 (dashboard backend) |
+| `nts-mcp` | MCP server on 8003 (`mcp_server.nts_mcp`) |
+| `nts-dashboard` | dashboard |
+| timers | watchdog, OHLC ingest, backups, Finance-Lab collection, pre-announcement estimates — `deployment/systemd/README.md` |
 
-## Option A — Railway.app (recommended)
+## Deploy rules
 
-Railway provides the simplest path from code to production.
-Free Hobby plan gives $5/month of credits (~170 container-hours).
+- PRs go directly against `main`; every PR updates `docs/ROADMAP_NTS.md`.
+- One topic per deploy, outside the US session (before 15:30 Berlin or after
+  the close; EOD runs 22:45 UTC).
+- Note the rollback commit first, check the effect after.
 
-### Prerequisites
-
-| Tool | Install |
-|------|---------|
-| Railway CLI | `npm install -g @railway/cli` or `brew install railway` |
-| GitHub account | Repository must be public or Railway must have access |
-
-### One-command deploy
-
-```bash
-# 1. Copy the env template and fill in your API keys
-cp deployment/.env.railway.template .env.railway
-$EDITOR .env.railway          # set ANTHROPIC_API_KEY, NEWSAPI_KEY
-
-# 2. Log in to Railway
-railway login
-
-# 3. Deploy (creates project, sets vars, deploys dashboard)
-./deployment/deploy_railway.sh
-```
-
-### Step-by-step manual setup
-
-#### 1. Create a Railway project
-
-Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub repo** → select your repository.
-
-Railway auto-detects the `Dockerfile` and uses `railway.toml` for the start command.
-
-#### 2. Add a PostgreSQL database
-
-Inside your project:
-**+ New Service → Database → PostgreSQL**
-
-Railway automatically injects `DATABASE_URL` into all services in the same project.
-The app will migrate from SQLite to PostgreSQL on first startup.
-
-#### 3. Set environment variables
-
-In the Railway dashboard → **web service → Variables → RAW Editor**, paste:
+## Deploy a change
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-...
-NEWSAPI_KEY=your-newsapi-key
-ENVIRONMENT=production
-ACCOUNT_BALANCE=10000.0
-
-# Optional — Telegram alerts
-TELEGRAM_BOT_TOKEN=
-TELEGRAM_CHAT_ID=
-
-# Set AFTER your domain is assigned (Step 5)
-DASHBOARD_URL=https://your-app.up.railway.app
+ssh trading-vps
+cd ~/news-trading-system
+git rev-parse --short HEAD            # rollback point — write it down
+git pull --ff-only origin main
+git rev-parse --short HEAD            # the merged commit
 ```
 
-Or set via CLI:
-```bash
-railway variables set ANTHROPIC_API_KEY=sk-ant-...
-railway variables set NEWSAPI_KEY=your-newsapi-key
-railway variables set ENVIRONMENT=production
-```
-
-#### 4. Deploy the web service
+New Python dependencies:
 
 ```bash
-# CLI deploy (reads railway.toml for start command)
-railway up
-
-# Git push auto-deploys (configured in railway.toml)
-git push origin main
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install --no-deps -r requirements-alpaca.txt   # see the file header
 ```
 
-Railway builds the Docker image, runs the container, and makes it publicly accessible.
-First build takes 3–5 minutes. Subsequent deploys take ~60 seconds.
-
-#### 5. Get your public URL
+Restart what the change touches:
 
 ```bash
-# Generate a Railway subdomain
-railway domain generate
-
-# View assigned domain
-railway domain
+systemctl --user restart nts-trading                 # daemon code, .env, sessions
+systemctl --user restart nts-api nts-mcp             # API / MCP code, and ALSO after a
+                                                     # change of config/sessions.py:
+                                                     # both read it only at start
+systemctl --user is-active nts-trading nts-api nts-mcp
+journalctl --user -u nts-trading --since "5 min ago" --no-pager | tail -40
 ```
 
-Or in the dashboard: **web service → Settings → Domains → Generate Domain**
+Changed unit files: copy them from `deployment/systemd/` to
+`~/.config/systemd/user/` and run `systemctl --user daemon-reload`
+(`deployment/systemd/README.md`).
 
-Example URL: `https://news-trading-system-production.up.railway.app`
-
-#### 6. Verify the deployment
+## Rollback
 
 ```bash
-# Tail live logs
-railway logs
-
-# Open dashboard in browser
-railway open
-
-# Health check (should return HTTP 200)
-curl https://your-app.up.railway.app/health
+cd ~/news-trading-system
+git checkout <rollback commit>        # detached HEAD on the old commit
+systemctl --user restart nts-trading  # (+ nts-api nts-mcp if they were restarted)
+# later, back to the branch:
+git checkout main && git pull --ff-only origin main
 ```
 
-Expected `/health` response:
-```json
-{
-  "status": "healthy",
-  "timestamp": "2025-01-15T09:30:00+00:00",
-  "uptime_seconds": 3600,
-  "environment": "production",
-  "checks": {
-    "database":      {"ok": true, "message": "ok"},
-    "anthropic_key": {"ok": true, "message": "key set"},
-    "newsapi_key":   {"ok": true, "message": "key set"}
-  },
-  "last_scheduler_run": "2025-01-15T09:00:00+00:00"
-}
-```
+Schema changes are additive (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN`), so
+older code runs on a newer DB.
 
-#### 7. Add worker and monitor services (optional)
-
-The web-only deploy runs the dashboard but not the automated scheduler or price alerts.
-To add background services:
-
-**In Railway dashboard for each service:**
-1. **+ New Service → GitHub Repo** → select same repository
-2. **Settings → Deploy → Start Command** → paste command from table below
-3. **Variables** → copy all variables from the `web` service
-4. Click **Deploy**
-
-| Service | Start command |
-|---------|--------------|
-| `worker` | `python3 scheduler/daily_runner.py` |
-| `monitor` | `python3 monitoring/price_monitor.py --daemon` |
-| `health` | `uvicorn deployment.health_server:app --host 0.0.0.0 --port ${HEALTH_PORT:-8080}` |
-
-> **Cost note:** Each service counts toward your Railway usage hours.
-> Worker and monitor are background processes — consider running them only on
-> paid plans or during market hours to stay within the free tier.
-
-### Cost estimates (Railway)
-
-| Plan | Monthly credit | Always-on services |
-|------|---------------|-------------------|
-| Hobby (free) | $5 | ~170 hrs → ~1 service 24/7 |
-| Pro | $20 + usage | All 4 services comfortably |
-
-**Per-service cost** (512 MB RAM container):
-- ~$0.000231/min = ~$10/month for 24/7 operation
-
-**API costs** (5 tickers × 10 headlines/day × 22 trading days):
-- Claude Haiku: ~$0.40/month
-- Claude Sonnet: ~$1.49/month
-
-### Troubleshooting Railway
-
-| Symptom | Likely cause | Fix |
-|---------|-------------|-----|
-| Build fails | Dockerfile error | `railway logs` → check build output |
-| Container crashes on start | Missing env var | Check `ANTHROPIC_API_KEY`, `DATABASE_URL` |
-| `/health` returns 503 | DB not connected | Add PostgreSQL plugin; check `DATABASE_URL` |
-| Dashboard shows "connecting" | Streamlit cold start | Wait 30–60 s; Railway probes `/_stcore/health` |
-| Scheduler not running | `worker` service not created | Add worker service (Step 7) |
-| No Telegram alerts | Missing bot token | Set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` |
-| "429 Too Many Requests" | NewsAPI free tier limit | NewsAPI free: 100 req/day; upgrade or add `ALPHA_VANTAGE_KEY` |
+## Checks
 
 ```bash
-# Most useful debugging commands
-railway logs                     # tail all logs
-railway logs --service worker    # worker-only logs
-railway status                   # show all service status
-railway variables                # list all env vars (values hidden)
+# read-only DB query — the sqlite3 CLI is not installed on the VPS
+python3 -c "import sqlite3; c=sqlite3.connect('file:/home/trading/trading-data/news_trading.db?mode=ro', uri=True); print(c.execute('SELECT session, run_date, started_at FROM session_runs ORDER BY started_at DESC LIMIT 5').fetchall())"
+
+# exit orders resting at IBKR (read-only)
+set -a && . ./.env && set +a && .venv/bin/python scripts/exit_orders.py
 ```
 
-### Rollback
+The watchdog's daily 06:00 UTC Telegram block shows the running commit,
+the daemon's start time and the last reconciliation.
+
+## Manual runs
 
 ```bash
-# List recent deployments
-railway deployments
-
-# Roll back to a specific deployment
-railway rollback <deployment-id>
+set -a && . ./.env && set +a
+.venv/bin/python scheduler/daily_runner.py --now --watchlist AAPL            # analysis only
+.venv/bin/python scheduler/daily_runner.py --now --watchlist AAPL --execute  # sends orders
 ```
 
-In the dashboard: **web service → Deployments → ⋯ → Rollback**
+`--now` is analysis-only unless `--execute` is given. Without `--balance` the
+balance comes from IBKR (clientId 20), else from the newest IBKR snapshot
+younger than 24 h, else the run aborts.
 
----
-
-## Option B — Render.com
-
-Render is an alternative PaaS with a generous free tier for web services.
-
-### 1. Connect repository
-
-Dashboard → **New → Blueprint** → select your repository.
-Render reads `render.yaml` and creates all services automatically.
-
-### 2. Set environment variables
-
-In each service's **Environment** tab set:
-- `ANTHROPIC_API_KEY`
-- `NEWSAPI_KEY`
-- `TELEGRAM_BOT_TOKEN` (optional)
-- `TELEGRAM_CHAT_ID` (optional)
-
-`DATABASE_URL` is injected automatically from the PostgreSQL instance defined in `render.yaml`.
-
-### 3. Deploy
-
-Render deploys automatically on every push to `main`.
-To trigger manually: **Manual Deploy → Deploy latest commit**.
-
----
-
-## Local Development
-
-### Option 1 — No Docker (fastest)
+## Local development
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-pip install --no-deps -r requirements-alpaca.txt  # Alpaca SDK, see file header
-
-# Copy env template
-cp .env.docker .env
-$EDITOR .env     # fill in ANTHROPIC_API_KEY, NEWSAPI_KEY
-
-# Start the dashboard (SQLite backend, no PostgreSQL needed)
-streamlit run dashboard/app.py
-
-# Run a single trading cycle
-python3 scheduler/daily_runner.py --now
-
-# Start the price monitor (separate terminal)
-python3 monitoring/price_monitor.py --check-now
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt -r requirements-test.txt
+pip install --no-deps -r requirements-alpaca.txt
+python -m pytest -q
 ```
 
-### Option 2 — Docker Compose (mirrors production)
-
-```bash
-# Copy env template
-cp .env.docker .env
-$EDITOR .env
-
-# Start dashboard + PostgreSQL
-docker compose up
-
-# Also start scheduler worker and price monitor
-docker compose --profile full up
-
-# Follow logs
-docker compose logs -f
-```
-
-| URL | Service |
-|-----|---------|
-| http://localhost:8501 | Streamlit dashboard |
-| http://localhost:8080/health | Health check API |
-| localhost:5432 | PostgreSQL (psql, TablePlus, etc.) |
-
-### Option 3 — Full local E2E test
-
-```bash
-# Run the complete Docker stack validation (~5 min)
-./deployment/test_docker_local.sh
-
-# With real API keys (runs a full scheduler cycle):
-FULL_TEST=1 ./deployment/test_docker_local.sh
-```
-
-Expected output:
-```
-✓ PostgreSQL ready
-✓ Migrations applied (17 tables)
-✓ Health check passed
-✓ Scheduler run successful
-✓ Dashboard accessible
-```
-
----
-
-## SQLite → PostgreSQL Migration
-
-Run **before** switching production traffic to a new PostgreSQL instance:
-
-```bash
-# 1. Backup SQLite first
-./deployment/backup_db.sh
-
-# 2. Dry-run — shows row counts, makes no changes
-DATABASE_URL=<your-pg-dsn> python3 deployment/migrate_to_postgres.py --dry-run
-
-# 3. Full migration (truncates PG tables, copies all data from SQLite)
-DATABASE_URL=<your-pg-dsn> python3 deployment/migrate_to_postgres.py
-```
-
-The migration script is idempotent — safe to run multiple times.
-
----
-
-## Environment Variables Reference
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `ANTHROPIC_API_KEY` | ✓ prod | — | Claude API key (`sk-ant-...`) |
-| `NEWSAPI_KEY` | ✓ prod | — | NewsAPI.org key |
-| `DATABASE_URL` | ✓ prod | — | PostgreSQL DSN (`postgresql://...`). Injected by Railway. |
-| `ALPHA_VANTAGE_KEY` | — | — | Fallback price source (free at alphavantage.co) |
-| `TELEGRAM_BOT_TOKEN` | — | — | Telegram bot token for trade alerts |
-| `TELEGRAM_CHAT_ID` | — | — | Telegram chat/channel ID |
-| `DASHBOARD_URL` | — | `http://localhost:8501` | Shown as link in Telegram messages |
-| `DB_PATH` | — | `news_trading.db` | SQLite path (local only; overridden by `DATABASE_URL`) |
-| `ENVIRONMENT` | — | `development` | `development` or `production` |
-| `HEALTH_PORT` | — | `8080` | Port for the FastAPI health server (health service only) |
-| `ACCOUNT_BALANCE` | — | `10000.0` | Paper-trading account size (USD) |
-
----
-
-## Health Check Endpoints
-
-```
-GET /health   → 200 (healthy) or 503 (degraded) — full status JSON
-GET /ready    → 200 (ready) or 503 (not ready) — readiness probe
-GET /         → 200 always — confirms server is running
-```
-
-The health server runs as a **separate Railway service** (`health`) on port 8080.
-It is independent of the Streamlit dashboard.
-
----
-
-## Database Backups
-
-```bash
-# Local SQLite backup (timestamped, keeps last 30)
-./deployment/backup_db.sh
-
-# PostgreSQL dump (Railway / any remote)
-pg_dump "$DATABASE_URL" -Fc -f "backup_$(date +%Y%m%d_%H%M).dump"
-
-# Restore PostgreSQL
-pg_restore -d "$DATABASE_URL" backup_20250115_0900.dump
-```
-
-For automated backups on Railway (paid plans): use the built-in
-**Backups** feature in the PostgreSQL plugin settings.
+`docker compose up` still builds the image CI builds; it is not how
+production runs.

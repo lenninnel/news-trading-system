@@ -27,7 +27,8 @@ ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now
 ssh trading-vps 'cd ~/news-trading-system && cp deployment/systemd/nts-lab-news.{service,timer} deployment/systemd/nts-lab-earnings.{service,timer} deployment/systemd/nts-backup-lab.{service,timer} ~/.config/systemd/user/'
 ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-lab-news.timer nts-lab-earnings.timer nts-backup-lab.timer'
 ssh trading-vps 'systemctl --user start nts-lab-earnings.service nts-lab-news.service'   # first run by hand
-ssh trading-vps 'sqlite3 -readonly ~/trading-data/finance_lab.db "SELECT mode, source, status, calls, call_errors, rows_new, finished_at FROM run_log ORDER BY id DESC LIMIT 6"'
+# read-only check; the sqlite3 CLI is not installed on the VPS
+ssh trading-vps "python3 -c \"import sqlite3; c=sqlite3.connect('file:/home/trading/trading-data/finance_lab.db?mode=ro', uri=True); [print(r) for r in c.execute('SELECT mode, source, status, calls, call_errors, rows_new, finished_at FROM run_log ORDER BY id DESC LIMIT 6')]\""
 
 # nts-alert@ (OnFailure → Telegram, user scope) + nts-watchdog (absence alerting)
 ssh trading-vps 'cd ~/news-trading-system && cp deployment/systemd/nts-alert@.service deployment/systemd/nts-watchdog.service deployment/systemd/nts-watchdog.timer ~/.config/systemd/user/'
@@ -95,6 +96,13 @@ ssh trading-vps 'journalctl --user -u nts-ohlc-ingest -n 30 --no-pager'
   — the outcome tracker's safety net after EOD (same tracker, `daily_ohlc` only, idempotent).
 - nts-preann-estimates.timer (daily 11:00 UTC — Q-013 recorded-only Benzinga T-1 pre-announcement estimate snapshot into `benzinga_estimate_preann_snapshot`; standalone, off the trading path)
 
-The unit files for the four existing nts-* services are NOT
-currently captured in this repo (only the `nts-trading.service.d/`
-drop-in is). Adding them is a follow-up.
+Of the four long-running services only `nts-mcp.service` is captured
+here (moved from `deployment/` in C8a, 2026-12-11); for nts-trading,
+nts-api and nts-dashboard only the alerting drop-ins are. Capturing those
+three unit files is a follow-up.
+
+Restart after a deploy: `nts-trading` for daemon code or `.env`;
+`nts-api` and `nts-mcp` for their own code **and after any change of
+`config/sessions.py`** — both load the session plan only at start, so
+their "next session" stays on the old plan otherwise (B7 deploy,
+2026-12-09). Full deploy steps: `docs/DEPLOYMENT.md`.

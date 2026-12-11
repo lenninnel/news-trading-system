@@ -11,7 +11,7 @@ Order (same as the scheduler daemon's session fetch):
 
 On 2026-10-12 a broker hiccup sized a whole session on the literal
 paper-deposit value while the account stood near $270k; manual runs
-(``main.py``, ``track.py``, ``daily_runner --now``) still defaulted to
+(``main.py``, ``track.py`` — removed 2026-12-11 —, ``daily_runner --now``) still defaulted to
 $10,000 until A1b. An explicit ``--balance`` remains possible, but only
 as a deliberate operator input.
 """

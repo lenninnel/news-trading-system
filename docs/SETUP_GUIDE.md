@@ -117,30 +117,12 @@ You should see:
 
 The system includes an async batch runner that analyses multiple tickers in parallel.
 
-### Activate the cron job
+### Run it as a daemon
 
-```bash
-bash scheduler/install_cron.sh
-```
-
-This installs a cron entry that runs every weekday at 09:30 (local machine time):
-
-```
-30 9 * * 1-5 cd /Users/lennartwehrheim/news-trading-system && python3 -m scheduler.daily_runner --now >> logs/daily_runner.log 2>&1
-```
-
-### Verify it's running
-
-```bash
-# Check the cron entry exists
-crontab -l
-
-# Check the log file
-cat logs/daily_runner.log
-
-# Follow the log in real time
-tail -f logs/daily_runner.log
-```
+In production the daemon runs on the VPS as the systemd user unit
+`nts-trading` (`python3 scheduler/daily_runner.py --daemon`) and fires the
+sessions in `config/sessions.py`. The cron helper `scheduler/install_cron.sh`
+was removed (C8a, 2026-12-11). See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ### Run the screener manually
 
@@ -155,11 +137,7 @@ python3 -m scheduler.daily_runner --now --watchlist AAPL,NVDA,TSLA,MSFT
 python3 -m scheduler.daily_runner --now --workers 8
 ```
 
-### Remove the cron job
-
-```bash
-crontab -e   # delete the line containing daily_runner
-```
+`--now` is analysis-only; add `--execute` to send orders.
 
 ---
 

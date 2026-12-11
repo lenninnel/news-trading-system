@@ -1,5 +1,7 @@
 # Shadow-Buch je Strategie, 2026-09-07
 
+> Hinweis (2026-12-11): Sitzungszeiten in diesem Dokument sind UTC-Zeiten aus dem Sommer 2026. Seit B7 (2026-12-09) sind die Sitzungen in Börsenzeit definiert (`config/sessions.py`); im Winter feuern die US-Sitzungen eine Stunde später in UTC.
+
 Analyse, kein Deploy. Kein zusätzlicher Trade, keine Änderung am Live-Pfad.
 Skript: `scripts/shadow_strategy_book.py` (read-only, `mode=ro`, stdlib).
 Datenstand: Prod-DB `/home/trading/trading-data/news_trading.db` am
