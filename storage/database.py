@@ -579,6 +579,23 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_reconciliation_events_date
                     ON reconciliation_events(run_date);
 
+                -- B5 (2026-12-10): executions of the resting exit orders
+                -- (stop / take-profit at IBKR, orderRef 'NTS-EXIT|…') that
+                -- the PositionManager has already written to trade_history.
+                -- exec_id is IBKR's execId; the row is the claim that keeps
+                -- a fill from being recorded twice (daemon restart, repeated
+                -- reqExecutions answers).
+                CREATE TABLE IF NOT EXISTS exit_order_fills (
+                    exec_id     TEXT    PRIMARY KEY,
+                    ticker      TEXT    NOT NULL,
+                    kind        TEXT    NOT NULL,
+                    shares      REAL    NOT NULL,
+                    price       REAL    NOT NULL,
+                    order_id    INTEGER,
+                    trade_id    INTEGER,
+                    recorded_at TEXT    NOT NULL
+                );
+
                 -- One-row-per-migration bookkeeping table.  Intentionally
                 -- lightweight (no framework) — only the PEAD signal log
                 -- registers itself here so we can answer "was this DB
@@ -1448,6 +1465,44 @@ class Database:
                 cur = conn.execute(sql, tuple(r.get(c) for c in cols) + (now,))
                 inserted += cur.rowcount
         return inserted, len(rows) - inserted
+
+    @_retry_on_locked
+    def claim_exit_fill(
+        self, exec_id: str, ticker: str, kind: str, shares: float,
+        price: float, order_id: "int | None" = None,
+    ) -> bool:
+        """Claim one execution of a resting exit order for recording.
+
+        True when *exec_id* was not known yet (the caller must now write
+        the trade_history row), False when it has been recorded before.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._file_lock, self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO exit_order_fills "
+                "(exec_id, ticker, kind, shares, price, order_id, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (exec_id, ticker, kind, shares, price, order_id, now),
+            )
+            return cur.rowcount == 1
+
+    @_retry_on_locked
+    def set_exit_fill_trade(self, exec_id: str, trade_id: "int | None") -> None:
+        """Link a claimed exit fill to its trade_history row."""
+        with self._file_lock, self._write_lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE exit_order_fills SET trade_id = ? WHERE exec_id = ?",
+                (trade_id, exec_id),
+            )
+
+    @_retry_on_locked
+    def release_exit_fill(self, exec_id: str) -> None:
+        """Drop a claim whose trade_history write failed, so the next
+        PositionManager cycle tries again."""
+        with self._file_lock, self._write_lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM exit_order_fills WHERE exec_id = ?", (exec_id,),
+            )
 
     def get_broker_executions_between(self, start_utc: str, end_utc: str) -> "list[dict]":
         """broker_executions with ``start_utc <= exec_time < end_utc`` (ISO strings)."""

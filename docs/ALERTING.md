@@ -59,7 +59,14 @@ use it — before, they called a non-existent `send_message` on a notifier that
 | Entry order rejected / cancelled / timed out | **yes** | daemon run summary | "🚨 Orders NOT filled (n)" with the broker reason; pre-broker skips (non-US, unsupported) stay quiet |
 | Exit (stop/TP) order rejected by broker | **yes** | PositionManager | once per ticker until a SELL fills |
 | Exit order stuck (PreSubmitted > 5 min) | yes | PositionManager | |
-| Stop-loss / take-profit / trailing hit | yes | PositionManager | |
+| Exit orders placed at IBKR (B5) | yes | PositionManager | "🛡 Exit orders at IBKR: <ticker> n sh — stop $x, take-profit $y" once per placement (new position, changed size); raising the stop is silent — `docs/EXIT_ORDERS_2026-12-10.md` |
+| Exit orders rejected by IBKR | **yes** | PositionManager | "🚨 EXIT ORDERS REJECTED" once per ticker; the 60 s loop guards the position, new attempt every 10 min |
+| Exit orders belong to another clientId | **yes** | PositionManager | "⚠️ EXIT ORDERS OF ANOTHER CLIENT" once per ticker; they keep working but cannot be trailed. Monitor tries to reconnect as clientId 10 |
+| Exit orders without a position | **yes** | PositionManager | "🧹 Exit orders removed" after cancelling; "🚨 ORPHAN EXIT ORDERS" when they belong to another clientId and cannot be cancelled (`scripts/exit_orders.py --cancel-all --yes`) |
+| Raised stop not visible at IBKR | yes | PositionManager | "⚠️ STOP NOT RAISED" after 3 cycles, once; the old stop keeps working |
+| Open orders unreadable | yes | PositionManager | after 3 cycles, plus "✅ readable again" |
+| `BROKER_EXIT_ORDERS` switched off with orders resting | yes | PositionManager | "🧹 BROKER_EXIT_ORDERS is off: n resting exit order(s) cancelled", once after the restart |
+| Stop-loss / take-profit / trailing hit | yes | PositionManager | with B5 on: "… — IBKR order filled n sh @ $p" when the resting order executed |
 | Stale price feed during RTH | yes | PositionManager | every stale poll (unchanged, by decision) |
 | Kill switch activated / resumed | **yes** (fixed) | `emergency_stop.py` | was dead: `send_message` missing + yaml `enabled: false` |
 | Kill switch still active | yes | watchdog status block | info line, daily |

@@ -28,6 +28,7 @@ import nest_asyncio
 import pandas as pd
 
 from emergency_stop import KillSwitch
+from execution import exit_orders
 from storage.database import Database
 
 # ib_insync's sync API (IB.connect, IB.placeOrder, ib.sleep) internally calls
@@ -79,6 +80,12 @@ STOP_SLOW_POLL_INTERVAL = 10.0
 # filled quantity so the recorded partial is the broker's final number.
 CANCEL_SETTLE_WAIT = 5.0
 
+# Resting exit orders (B5): how long to wait for IBKR to acknowledge a new
+# stop / take-profit pair, and for a cancel to be confirmed.
+EXIT_ORDER_ACK_WAIT = 5.0
+EXIT_ORDER_CANCEL_WAIT = 5.0
+EXIT_ORDER_POLL = 0.25
+
 _TERMINAL_FILLED = {"Filled"}
 _TERMINAL_CANCELLED = {"Cancelled", "Inactive", "ApiCancelled"}
 _TERMINAL = _TERMINAL_FILLED | _TERMINAL_CANCELLED
@@ -86,6 +93,15 @@ _TERMINAL = _TERMINAL_FILLED | _TERMINAL_CANCELLED
 
 def _is_pytest_running() -> bool:
     return "pytest" in sys.modules or "_pytest" in sys.modules
+
+
+class _FillShim:
+    """Just enough of an ib_insync Trade for ``_record_fill`` (commission
+    and order id) when all we have is a single Fill of a resting order."""
+
+    def __init__(self, fill: Any, order_id: Any) -> None:
+        self.fills = [fill]
+        self.order = type("_Order", (), {"orderId": order_id})()
 
 
 class IBKRTrader:
@@ -106,6 +122,7 @@ class IBKRTrader:
         db: Database | None = None,
         ib: "IB | None" = None,
         client_id: int | None = None,
+        sticky_client_id: bool = False,
     ) -> None:
         self._db = db or Database()
 
@@ -120,6 +137,18 @@ class IBKRTrader:
         self._host = host
         self._port = port
         self._client_id = client_id
+        # B5: the connection that owns the resting exit orders must come
+        # back under the SAME clientId after every reconnect — IBKR lets
+        # only the placing client modify or cancel an order.  A sticky
+        # trader always tries its original id first instead of the last
+        # one that happened to work.
+        self._preferred_client_id = client_id
+        self._sticky_client_id = bool(sticky_client_id)
+        # Serialises the exit-order calls of different threads
+        # (PositionManager cycle vs. a session asking for a cancel before
+        # its SELL): two overlapping reqAllOpenOrders on one connection
+        # would overwrite each other's pending answer.
+        self._exit_lock = threading.RLock()
 
         # Dedicated event-loop thread for all IBKR I/O. ib_insync's sync
         # API (placeOrder, qualifyContracts, ib.sleep) calls util.run()
@@ -368,7 +397,10 @@ class IBKRTrader:
             except Exception:
                 pass
 
-            base_id = self._client_id
+            base_id = (
+                self._preferred_client_id if self._sticky_client_id
+                else self._client_id
+            )
             MAX_ATTEMPTS = 3
             for attempt in range(MAX_ATTEMPTS):
                 client_id_try = base_id + attempt
@@ -916,6 +948,372 @@ class IBKRTrader:
         return self._db.get_trade_history(ticker=ticker, limit=limit)
 
     # ------------------------------------------------------------------
+    # Resting exit orders (B5) — see execution/exit_orders.py
+    # ------------------------------------------------------------------
+
+    # Only a real IBKR connection can hold resting orders; the
+    # PositionManager checks ``is True`` so a MagicMock trader never
+    # switches the broker-order path on by accident.
+    supports_exit_orders = True
+
+    @property
+    def client_id(self) -> int:
+        """clientId of the current connection."""
+        return self._client_id
+
+    @property
+    def preferred_client_id(self) -> int:
+        """clientId this trader was created for (see sticky_client_id)."""
+        return self._preferred_client_id
+
+    def _own_client_id(self) -> int:
+        cid = getattr(getattr(self._ib, "client", None), "clientId", None)
+        if isinstance(cid, int) and not isinstance(cid, bool):
+            return cid
+        return self._client_id
+
+    def _stock_contract(self, ticker: str):
+        stock_cls = self._Stock
+        if stock_cls is None:
+            from ib_insync import Stock as stock_cls
+        return stock_cls(ticker, "SMART", "USD")
+
+    def _exit_trades_impl(self, ticker: str | None = None) -> list:
+        """Open exit-order trades of ALL clients, fresh from the Gateway.
+
+        ``reqAllOpenOrders`` and not the cached ``openTrades()``: the answer
+        must also show orders this connection does not own (placed under
+        another clientId), because those cannot be managed from here.
+        """
+        out = []
+        want = ticker.upper() if ticker else None
+        for trade in self._ib.reqAllOpenOrders():
+            parsed = exit_orders.parse_order_ref(
+                getattr(trade.order, "orderRef", None))
+            if parsed is None:
+                continue
+            if self._order_status(trade) in _TERMINAL:
+                continue
+            if want and parsed[0] != want:
+                continue
+            out.append(trade)
+        return out
+
+    def _exit_order_dict(self, trade) -> dict:
+        order = trade.order
+        ticker, kind = exit_orders.parse_order_ref(order.orderRef)
+        total = self._num(getattr(order, "totalQuantity", None)) or 0.0
+        filled = self._num(getattr(trade.orderStatus, "filled", None)) or 0.0
+        if kind == exit_orders.KIND_STOP:
+            price = self._num(getattr(order, "auxPrice", None))
+        else:
+            price = self._num(getattr(order, "lmtPrice", None))
+        client_id = getattr(order, "clientId", None)
+        return {
+            "ticker": ticker,
+            "kind": kind,
+            "order_id": self._order_id(trade),
+            "perm_id": getattr(order, "permId", None),
+            "client_id": client_id,
+            "own": client_id == self._own_client_id(),
+            "qty": int(total),
+            "filled": int(filled),
+            "remaining": int(total - filled),
+            "price": price,
+            "status": self._order_status(trade),
+            "oca_group": getattr(order, "ocaGroup", "") or "",
+        }
+
+    def list_exit_orders(self) -> list[dict]:
+        """All open stop / take-profit orders placed by NTS (any clientId)."""
+        def _impl() -> list[dict]:
+            return [self._exit_order_dict(t) for t in self._exit_trades_impl()]
+        with self._exit_lock:
+            return self._run_in_ib_loop(_impl, timeout=20.0)
+
+    def place_exit_orders(
+        self,
+        ticker: str,
+        shares: int,
+        stop_price: float | None = None,
+        take_profit: float | None = None,
+    ) -> dict:
+        """Place the resting SELL stop and/or take-profit for a long position.
+
+        Both GTC, regular hours only, in one OCA group (ocaType 3: a
+        partial fill of one reduces the other, a full fill cancels it).
+
+        Returns ``{"ok": bool, "orders": [...], "rejected": [reasons]}``.
+        If IBKR rejects one of the two, the other is cancelled again so
+        the caller starts from a clean slate.
+        """
+        ticker = ticker.upper()
+        if not _is_us_symbol(ticker):
+            return {"ok": False, "orders": [],
+                    "rejected": [f"{ticker} is not a US symbol"]}
+        if shares < 1 or (stop_price is None and take_profit is None):
+            return {"ok": False, "orders": [], "rejected": ["nothing to place"]}
+
+        def _impl() -> dict:
+            from ib_insync import LimitOrder, StopOrder
+
+            contract = self._stock_contract(ticker)
+            self._ib.qualifyContracts(contract)
+            common: dict[str, Any] = {"tif": "GTC", "outsideRth": False}
+            if stop_price is not None and take_profit is not None:
+                common["ocaGroup"] = f"{exit_orders.ORDER_REF_PREFIX}-{ticker}-{int(time.time())}"
+                common["ocaType"] = 3
+            orders = []
+            if stop_price is not None:
+                orders.append(StopOrder(
+                    "SELL", shares, exit_orders.round_price(stop_price),
+                    orderRef=exit_orders.order_ref(ticker, exit_orders.KIND_STOP),
+                    **common,
+                ))
+            if take_profit is not None:
+                orders.append(LimitOrder(
+                    "SELL", shares, exit_orders.round_price(take_profit),
+                    orderRef=exit_orders.order_ref(
+                        ticker, exit_orders.KIND_TAKE_PROFIT),
+                    **common,
+                ))
+            trades = [self._ib.placeOrder(contract, o) for o in orders]
+
+            deadline = time.monotonic() + EXIT_ORDER_ACK_WAIT
+            while time.monotonic() < deadline:
+                if all(self._order_status(t) not in ("", "PendingSubmit")
+                       for t in trades):
+                    break
+                try:
+                    self._ib.sleep(EXIT_ORDER_POLL)
+                except Exception:
+                    time.sleep(EXIT_ORDER_POLL)
+
+            rejected = []
+            for t in trades:
+                # "Filled" is fine: a stop already below the market (or a
+                # limit already above it) executes at once.
+                if self._order_status(t) in _TERMINAL_CANCELLED:
+                    reason = ""
+                    entries = getattr(t, "log", None) or []
+                    if entries:
+                        reason = getattr(entries[-1], "message", "") or ""
+                    rejected.append(
+                        f"{exit_orders.parse_order_ref(t.order.orderRef)[1]}: "
+                        f"{reason or self._order_status(t)}")
+            if rejected:
+                for t in trades:
+                    if self._order_status(t) not in _TERMINAL:
+                        try:
+                            self._ib.cancelOrder(t.order)
+                        except Exception as exc:
+                            log.warning(
+                                "[%s] cancel after rejected exit pair failed: %s",
+                                ticker, exc)
+                log.warning("IBKR EXIT ORDERS REJECTED: %s — %s", ticker, rejected)
+            else:
+                log.info(
+                    "IBKR EXIT ORDERS placed: %s %d sh stop=%s tp=%s (%s)",
+                    ticker, shares, stop_price, take_profit,
+                    [(self._order_id(t), self._order_status(t)) for t in trades],
+                )
+            return {
+                "ok": not rejected,
+                "orders": [self._exit_order_dict(t) for t in trades],
+                "rejected": rejected,
+            }
+
+        with self._exit_lock:
+            return self._run_in_ib_loop(_impl, timeout=EXIT_ORDER_ACK_WAIT + 25.0)
+
+    def modify_exit_stop(self, ticker: str, new_stop: float) -> bool:
+        """Raise the price of the resting stop order of *ticker*.
+
+        Sends a fresh, minimal order under the existing orderId (IBKR's way
+        of modifying) instead of re-submitting the server-filled Order
+        object.  False when this connection has not exactly one own stop
+        for the ticker.  The caller verifies the new price through
+        :meth:`list_exit_orders` on its next cycle.
+        """
+        ticker = ticker.upper()
+
+        def _impl() -> bool:
+            from ib_insync import StopOrder
+
+            own = self._own_client_id()
+            stops = [
+                t for t in self._exit_trades_impl(ticker)
+                if exit_orders.parse_order_ref(t.order.orderRef)[1]
+                == exit_orders.KIND_STOP
+                and getattr(t.order, "clientId", None) == own
+            ]
+            if len(stops) != 1:
+                log.warning(
+                    "[%s] modify_exit_stop: %d own stop order(s) found, need 1",
+                    ticker, len(stops))
+                return False
+            trade = stops[0]
+            old = trade.order
+            extra: dict[str, Any] = {}
+            if getattr(old, "ocaGroup", ""):
+                extra["ocaGroup"] = old.ocaGroup
+                extra["ocaType"] = getattr(old, "ocaType", 3) or 3
+            new = StopOrder(
+                "SELL", old.totalQuantity, exit_orders.round_price(new_stop),
+                orderId=old.orderId, tif="GTC", outsideRth=False,
+                orderRef=old.orderRef, **extra,
+            )
+            new.clientId = old.clientId
+            new.permId = getattr(old, "permId", 0) or 0
+            self._ib.placeOrder(trade.contract, new)
+            log.info(
+                "IBKR EXIT STOP modified: %s orderId=%s %s -> %s",
+                ticker, old.orderId, getattr(old, "auxPrice", None),
+                exit_orders.round_price(new_stop),
+            )
+            return True
+
+        with self._exit_lock:
+            return self._run_in_ib_loop(_impl, timeout=25.0)
+
+    def _cancel_exit_orders_impl(self, ticker: str | None = None) -> dict:
+        """Cancel own exit orders (of *ticker*, or all).  IB loop thread only.
+
+        Returns counts: ``cancelled`` (confirmed), ``pending`` (cancel sent,
+        not confirmed within EXIT_ORDER_CANCEL_WAIT), ``foreign`` (placed by
+        another clientId — cannot be cancelled from this connection).
+        """
+        own_id = self._own_client_id()
+        own, foreign = [], 0
+        for t in self._exit_trades_impl(ticker):
+            if getattr(t.order, "clientId", None) == own_id:
+                own.append(t)
+            else:
+                foreign += 1
+        for t in own:
+            try:
+                self._ib.cancelOrder(t.order)
+            except Exception as exc:
+                log.warning("cancel exit order %s failed: %s",
+                            self._order_id(t), exc)
+        deadline = time.monotonic() + EXIT_ORDER_CANCEL_WAIT
+        while own and time.monotonic() < deadline:
+            if all(self._order_status(t) in _TERMINAL for t in own):
+                break
+            try:
+                self._ib.sleep(EXIT_ORDER_POLL)
+            except Exception:
+                time.sleep(EXIT_ORDER_POLL)
+        done = sum(1 for t in own if self._order_status(t) in _TERMINAL)
+        return {"cancelled": done, "pending": len(own) - done, "foreign": foreign}
+
+    def cancel_exit_orders(self, ticker: str | None = None) -> dict:
+        """Cancel this connection's exit orders of *ticker* (None = all)."""
+        def _impl() -> dict:
+            return self._cancel_exit_orders_impl(ticker)
+        with self._exit_lock:
+            return self._run_in_ib_loop(_impl, timeout=EXIT_ORDER_CANCEL_WAIT + 20.0)
+
+    def global_cancel(self) -> None:
+        """Cancel EVERY open order of the account, whichever client placed
+        it (``reqGlobalCancel``).  Operator tool only — the one way to
+        remove resting orders that belong to another clientId
+        (scripts/exit_orders.py --cancel-all).  Never called by the daemon.
+        """
+        def _impl() -> None:
+            self._ib.reqGlobalCancel()
+            try:
+                self._ib.sleep(2.0)
+            except Exception:
+                time.sleep(2.0)
+        with self._exit_lock:
+            self._run_in_ib_loop(_impl, timeout=20.0)
+
+    def record_exit_fills(
+        self, strategy_for: Callable[[str], str | None] | None = None,
+    ) -> list[dict]:
+        """Write executions of resting exit orders to trade_history.
+
+        Reads this connection's fills (live events plus what the Gateway
+        reported at connect for the current day), keeps those whose
+        orderRef marks an NTS exit order and records each execution once
+        (claim in ``exit_order_fills``).  Returns the newly recorded rows,
+        each with ``kind`` ('SL' | 'TP'), ``level`` (stop / limit price of
+        the order, None if unknown) and ``position_closed``.
+        """
+        from execution.broker_reconciliation import _exec_base
+
+        def _impl() -> list[dict]:
+            recorded: list[dict] = []
+            fills = sorted(
+                self._ib.fills(),
+                key=lambda f: str(getattr(f.execution, "time", "")),
+            )
+            for fill in fills:
+                ex = fill.execution
+                parsed = exit_orders.parse_order_ref(getattr(ex, "orderRef", None))
+                if parsed is None:
+                    continue
+                if str(getattr(ex, "side", "")).upper() not in ("SLD", "SELL"):
+                    continue
+                ticker, kind = parsed
+                shares = self._num(getattr(ex, "shares", None)) or 0.0
+                price = self._num(getattr(ex, "price", None)) or 0.0
+                if shares <= 0 or price <= 0:
+                    continue
+                exec_id = _exec_base(str(ex.execId))[0]
+                order_id = getattr(ex, "orderId", None)
+                if not self._db.claim_exit_fill(
+                    exec_id, ticker, kind, shares, price, order_id,
+                ):
+                    continue
+                level = None
+                requested = int(shares)
+                order_trade = getattr(
+                    getattr(self._ib, "wrapper", None), "permId2Trade", {},
+                )
+                order_trade = order_trade.get(getattr(ex, "permId", None)) \
+                    if isinstance(order_trade, dict) else None
+                if order_trade is not None:
+                    o = order_trade.order
+                    level = self._num(
+                        o.auxPrice if kind == exit_orders.KIND_STOP else o.lmtPrice)
+                    requested = int(self._num(o.totalQuantity) or shares)
+                strategy = None
+                if strategy_for is not None:
+                    try:
+                        strategy = strategy_for(ticker)
+                    except Exception as exc:
+                        log.warning("[%s] strategy lookup failed: %s", ticker, exc)
+                ctx = {
+                    "ticker": ticker, "action": "SELL",
+                    "requested_shares": requested, "price": price,
+                    "stop_loss": None, "take_profit": None,
+                    "strategy": strategy,
+                    "intended_price": level if level else price,
+                }
+                shim = _FillShim(fill, order_id)
+                try:
+                    row = self._record_fill(
+                        ctx, shares=int(shares), fill_price=price,
+                        fill_status="filled", trade=shim,
+                    )
+                except Exception:
+                    self._db.release_exit_fill(exec_id)
+                    raise
+                self._db.set_exit_fill_trade(exec_id, row.get("trade_id"))
+                row.update({
+                    "kind": kind, "level": level, "exec_id": exec_id,
+                    "position_closed":
+                        self._db.get_portfolio_position(ticker) is None,
+                })
+                recorded.append(row)
+            return recorded
+
+        with self._exit_lock:
+            return self._run_in_ib_loop(_impl, timeout=30.0)
+
+    # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
 
@@ -1139,6 +1537,22 @@ class IBKRTrader:
         recorded ``shares`` so callers can distinguish it from a clean
         fill.
         """
+        ticker, action = ctx["ticker"], ctx["action"]
+
+        if action == "SELL":
+            # B5: the stop / take-profit resting at IBKR must be gone
+            # before a market SELL goes out, or both could fill.
+            exit_orders.release_for_sell(ticker, self)
+            try:
+                result = self._place_and_settle_inner(ctx, wait_kwargs)
+            except BaseException:
+                exit_orders.settle_sell(ticker, None)
+                raise
+            exit_orders.settle_sell(ticker, result.get("outcome"))
+            return result
+        return self._place_and_settle_inner(ctx, wait_kwargs)
+
+    def _place_and_settle_inner(self, ctx: dict, wait_kwargs: dict) -> dict:
         ticker, action = ctx["ticker"], ctx["action"]
         shares = int(ctx["requested_shares"])
         price = ctx.get("price")
