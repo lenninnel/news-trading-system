@@ -58,7 +58,7 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- C8a Doku und tote Dateien: PR C8A_PR (2026-12-11).
+- C8a Doku und tote Dateien: PR 15 (2026-12-11).
 
 ## Offen, in dieser Reihenfolge
 1. C8 Aufräumen in drei PRs (Entscheidung Lenni 2026-12-10; ungenutzte Skripte werden
