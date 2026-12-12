@@ -8,6 +8,16 @@ Merge, nach Deploy Wirkung prüfen. Deploys außerhalb der US-Sitzung.
 Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrieb).
 
 ## Erledigt
+- C8b alte Earnings-Sammler: PR 16, gemergt 2026-12-12 (156e481). Schlussverdikt der
+  Q2-Quellen-Eval in docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md (Termine: yfinance trifft am besten, ist
+  aber zu 14,5 % veraltet; EPS: Finnhub am schnellsten, yfinance weicht am häufigsten ab;
+  D9 sammelt Finnhub + Yahoo bereits). Entfernt: earnings_source_eval.py,
+  _yf_eval_fetch.py, capture_preann_estimates.py (Q-013, Timer seit 25.11. aus, letzte
+  Zeile 28.07.), deren Tests und Units. Deployt 2026-12-12 07:20 UTC
+  (VPS 3284b50 → 156e481, bringt C8a mit; kein Neustart): Timer nts-earnings-eval-cal/-eps
+  gestoppt und deaktiviert, 8 Unit-Dateien (eval, preann, probe) nach
+  ~/unit-archive-20261212/ verschoben; übrige Timer und Dienste aktiv, Watchdog-Probelauf
+  ohne Befund. Datenbanken bleiben als Archiv.
 - C8a Doku und tote Dateien: PR 15, gemergt 2026-12-11 (92062a6). Kein Neustart nötig.
 - B5 Stop und Take-Profit als Orders bei IBKR: PR 14, gemergt 2026-12-11. Deployt
   2026-12-11 12:40 UTC (VPS auf 3284b50, Rücksprung e201a76, BROKER_EXIT_ORDERS=true,
@@ -15,8 +25,8 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
   Geprüft 2026-12-11: 14:30:59 UTC Stop 340,61 + Take-Profit 378,14 für AAPL 74 Stück als
   OCA-Paar gesetzt (orderId 677/678, clientId 10), Telegram „🛡 Exit orders at IBKR“.
   14:31:27 löste der Stop aus (Eröffnung 341,46, Stop = ursprünglicher Stop-Loss des
-  Kaufs vom 09.12., Position stand schon bei −3,4 %): 74 @ 340,57, IBKR strich den
-  Take-Profit selbst, trade_history id 406, Telegram „🔴 Stop-loss hit“, danach keine
+  Kaufs vom 25.11., trade_history id 403, 74 @ 353,35; Position stand schon bei −3,4 %):
+  74 @ 340,57, IBKR strich den Take-Profit selbst, trade_history id 406, Telegram „🔴 Stop-loss hit“, danach keine
   offenen Exit-Orders. Realisiert −948,24 USD (Paper).
   Entscheidungen Lenni 2026-12-10: normaler Stop (STP, GTC), dessen Preis NTS beim
   Nachziehen anhebt (Regel „ab +2 %, mindestens +1 %“ bleibt); Take-Profit als LMT im
@@ -65,18 +75,11 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- C8b alte Earnings-Sammler: PR 16 (2026-12-12). Schlussverdikt der Q2-Quellen-Eval in
-  docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md (Termine: yfinance trifft am besten, ist
-  aber zu 14,5 % veraltet; EPS: Finnhub am schnellsten, yfinance weicht am häufigsten ab;
-  D9 sammelt Finnhub + Yahoo bereits). Entfernt: earnings_source_eval.py,
-  _yf_eval_fetch.py, capture_preann_estimates.py (Q-013, Timer seit 25.11. aus, letzte
-  Zeile 28.07.), deren Tests und Units. Deploy: Timer nts-earnings-eval-cal/-eps stoppen,
-  Unit-Dateien nts-earnings-eval-*, nts-preann-estimates.*, nts-earnings-probe.* vom VPS
-  entfernen; Datenbanken bleiben als Archiv.
+- C8c Code: als Nächstes (PR 17, 2026-12-12: nur Roadmap-Nachtrag zu C8b).
 
 ## Offen, in dieser Reihenfolge
 1. C8 Aufräumen in drei PRs (Entscheidung Lenni 2026-12-10; ungenutzte Skripte werden
-   gelöscht, nicht archiviert). C8a erledigt, C8b siehe „In Arbeit“.
+   gelöscht, nicht archiviert). C8a und C8b erledigt.
    C8c Code (zuletzt, eigener Deploy): coordinator.py in Signal/Ausführung trennen,
    Pipeline-Kopien auf eine, tote Zeilen löschen, Kelly-Zweig/VaR raus;
    PortfolioManager-CLI-Warnungen (Sektor-% relativ zu Positionen statt Konto);
@@ -88,7 +91,8 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
    clean_ghost_trades.py, Standard-URL in mcp_server/server.py);
    IBKRTrader.is_market_open prüft die Marktzeit nicht wirklich; trade_history.pnl ist
    ohne Provision (AAPL 11.12.: NTS −946,72, IBKR −948,24 USD, Differenz = 1,52 USD
-   Verkaufsprovision; die Provision steht nur in broker_executions).
+   Verkaufsprovision; sie steht in trade_history.commission, fehlt aber im pnl, und in
+   broker_executions ist das Feld commission für diese Ausführung leer).
    Noch offen aus C8a, braucht Lennis Entscheidung: Betriebs-Doku aus der Zeit vor dem
    VPS (RUNBOOK, OPERATIONS, TROUBLESHOOTING, COST_MONITORING, USER_MANUAL, SETUP_GUIDE,
    HOW_TO_USE; lokaler Betrieb, sqlite3-CLI, Railway-Kosten) überarbeiten oder löschen;
