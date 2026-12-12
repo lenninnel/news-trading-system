@@ -75,21 +75,25 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- C8c Code: als Nächstes (PR 17, 2026-12-12: nur Roadmap-Nachtrag zu C8b).
+- C8c-1 Code-Reste: PR 18 (2026-12-12). Entfernt: Railway-Zweige (RAILWAY_*-Variablen,
+  /data-Pfad in storage/database.py und api/main.py, Railway-URL in mcp_server/server.py
+  → localhost:8001), scripts/clean_ghost_trades.py samt Aufruf beim Daemon-Start und in
+  entrypoint.sh, die PortfolioManager-Berichte ohne Aufrufer (get_diversification_metrics,
+  get_correlation_matrix, check_risk_limits, rebalance_if_needed, capacity_summary) mit
+  ihrer CLI, RiskAgent.calculate_portfolio_var (VaR, nur Tests riefen sie auf).
+  IBKRTrader.is_market_open fragt jetzt den NYSE-Kalender. Handel bleibt nur mit
+  EXECUTE_TRADES=true erlaubt. Deploy: nts-trading neu starten (außerhalb der US-Sitzung).
 
 ## Offen, in dieser Reihenfolge
 1. C8 Aufräumen in drei PRs (Entscheidung Lenni 2026-12-10; ungenutzte Skripte werden
-   gelöscht, nicht archiviert). C8a und C8b erledigt.
-   C8c Code (zuletzt, eigener Deploy): coordinator.py in Signal/Ausführung trennen,
-   Pipeline-Kopien auf eine, tote Zeilen löschen, Kelly-Zweig/VaR raus;
-   PortfolioManager-CLI-Warnungen (Sektor-% relativ zu Positionen statt Konto);
-   Berichtsmethoden ohne Aufrufer (get_diversification_metrics, get_correlation_matrix,
-   check_risk_limits, rebalance_if_needed, capacity_summary); position_metadata.entry_price
-   ungelesen; scripts/clean_ghost_trades.py (läuft noch bei jedem Daemon-Start und in
-   entrypoint.sh, daher Code-Änderung); Railway-Reste im Code (RAILWAY_*-Variablen in
-   scheduler/daily_runner.py, /data-Pfad in storage/database.py, api/main.py,
-   clean_ghost_trades.py, Standard-URL in mcp_server/server.py);
-   IBKRTrader.is_market_open prüft die Marktzeit nicht wirklich; trade_history.pnl ist
+   gelöscht, nicht archiviert). C8a und C8b erledigt, C8c-1 siehe „In Arbeit“.
+   C8c-2 (eigener Deploy): coordinator.py (3.000 Zeilen) in Signal/Ausführung trennen,
+   Pipeline-Kopien auf eine (RiskAgent.run wird an drei Stellen aufgerufen).
+   Kelly-Zweig: offen, braucht Lennis Entscheidung. Er ist kein toter Code, sondern die
+   Größenberechnung, wenn ATR fehlt (historisches Half-Kelly aus signal_events, sonst
+   Konfidenz-Kelly); ihn zu entfernen hieße, eine andere Rückfall-Regel festzulegen.
+   position_metadata.entry_price ungelesen (Spalte bleibt, SQLite-Spalten zu löschen
+   lohnt nicht). trade_history.pnl ist
    ohne Provision (AAPL 11.12.: NTS −946,72, IBKR −948,24 USD, Differenz = 1,52 USD
    Verkaufsprovision; sie steht in trade_history.commission, fehlt aber im pnl, und in
    broker_executions ist das Feld commission für diese Ausführung leer).

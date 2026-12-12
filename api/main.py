@@ -93,9 +93,6 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 
 def _resolve_db_path() -> str:
-    railway_dir = "/data"
-    if os.path.isdir(railway_dir) and os.access(railway_dir, os.W_OK):
-        return os.path.join(railway_dir, "news_trading.db")
     return DB_PATH
 
 

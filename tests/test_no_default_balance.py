@@ -343,11 +343,6 @@ class TestPortfolioManagerWithoutBalance:
         with patch("execution.portfolio_manager._fetch_sector", return_value="Tech"):
             assert pm.can_add_position("AAPL", "momentum", 5_000.0)[0] is True
 
-    def test_reports_still_work_without_balance(self, tmp_path):
-        cap = self._pm(tmp_path).capacity_summary()
-        assert cap["deploy_max_usd"] == 0.0
-        assert cap["deployed_pct"] == 0.0
-
     def test_coordinator_portfolio_manager_starts_without_balance(self):
         from orchestrator.coordinator import Coordinator
         src = inspect.getsource(Coordinator.__init__)

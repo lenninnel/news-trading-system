@@ -126,12 +126,12 @@ class TestStoreOnlyNoFallback:
     def test_empty_store_never_calls_yfinance(self, caplog):
         """The yfinance fallback is gone: an empty store yields None without
         any network fetch."""
+        import agents.risk_agent as risk_agent
+        assert not hasattr(risk_agent, "yf")  # module no longer imports yfinance
         agent = make_agent(bars=[])
-        with patch("agents.risk_agent.yf") as yf_mock, \
-             caplog.at_level(logging.WARNING, logger="agents.risk_agent"):
+        with caplog.at_level(logging.WARNING, logger="agents.risk_agent"):
             atr = agent._fetch_atr("ZZZZZ")
         assert atr is None
-        yf_mock.download.assert_not_called()
         assert any("ATR unavailable" in r.getMessage() for r in caplog.records)
 
     def test_null_high_low_returns_none_and_warns(self, caplog):
