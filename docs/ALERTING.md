@@ -194,7 +194,7 @@ cd ~/news-trading-system
 
 # units + drop-in
 cp deployment/systemd/nts-alert@.service deployment/systemd/nts-watchdog.service deployment/systemd/nts-watchdog.timer ~/.config/systemd/user/
-cp deployment/systemd/nts-ohlc-ingest.service deployment/systemd/nts-backup.service deployment/systemd/nts-preann-estimates.service ~/.config/systemd/user/
+cp deployment/systemd/nts-ohlc-ingest.service deployment/systemd/nts-backup.service ~/.config/systemd/user/
 mkdir -p ~/.config/systemd/user/nts-trading.service.d
 cp deployment/systemd/nts-trading.service.d/10-alerting.conf ~/.config/systemd/user/nts-trading.service.d/
 for u in nts-api nts-mcp nts-dashboard; do   # same OnFailure drop-in (dashboard: + SuccessExitStatus=143)

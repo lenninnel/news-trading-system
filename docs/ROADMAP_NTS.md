@@ -1,4 +1,4 @@
-# NTS – Arbeitsplan nach dem Audit (Stand 2026-12-11)
+# NTS – Arbeitsplan nach dem Audit (Stand 2026-12-12)
 
 Rahmen: NTS läuft als Übungsfeld für Ausführung und Betrieb (Entscheidung nach dem Audit,
 Durchsicht abgeschlossen 2026-11-17). Kein Feilen an Signalen/Strategien, keine neue
@@ -8,6 +8,7 @@ Merge, nach Deploy Wirkung prüfen. Deploys außerhalb der US-Sitzung.
 Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrieb).
 
 ## Erledigt
+- C8a Doku und tote Dateien: PR 15, gemergt 2026-12-11 (92062a6). Kein Neustart nötig.
 - B5 Stop und Take-Profit als Orders bei IBKR: PR 14, gemergt 2026-12-11. Deployt
   2026-12-11 12:40 UTC (VPS auf 3284b50, Rücksprung e201a76, BROKER_EXIT_ORDERS=true,
   nts-trading neu gestartet, Log „exit orders rest at IBKR“, Tabelle exit_order_fills da).
@@ -25,8 +26,9 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
   PositionManager-Verbindung (clientId 10); Sitzungs-Verkäufe lassen sie vorher
   streichen. position_metadata wird beim Buchen der Broker-Ausführung gelöscht (Lücke
   aus A4a). Schalter BROKER_EXIT_ORDERS (Standard aus), Werkzeug scripts/exit_orders.py,
-  Doku docs/EXIT_ORDERS_2026-12-10.md. Noch offen: Abgleich am Abend des 11.12. muss die
-  Stop-Ausführung ohne Abweichung zeigen.
+  Doku docs/EXIT_ORDERS_2026-12-10.md. Abgleich 11.12. (22:48 UTC): 0 Abweichungen, die
+  Stop-Ausführung (order 677, clientId 10) ist in broker_executions und trade_history
+  gleich verbucht.
 - B7 Zeitzonen: gemergt in main als PR 10 (2026-12-09). Sitzungen in Börsenzeit,
   Sommerwerte beibehalten (Entscheidung 2026-12-09): XETRA_PRE 08:45 / XETRA_OPEN 09:00
   Berlin; PREMARKET_SCAN 09:00, US_PRE 09:15, PEAD_OPEN 09:45, US_OPEN 10:30, MIDDAY
@@ -46,9 +48,10 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
   snapshots/2026-12-03_ibkr-flex/ erledigt 2026-12-09 (532 Ausführungen in
   broker_executions, zweiter Lauf nur Duplikate, Serverkopie gelöscht). Erster echter
   Abgleich nach EOD am 09.12. gelaufen: Watchdog 10.12. „reconciliation: last run
-  2026-12-09, 0 mismatch(es)“. Noch ausstehend: Selbsttest Master-Client-ID 30 nach
-  der nächsten Ausführung (scripts/check_recon_master_client.py, dann
-  RECON_MASTER_CLIENT_CONFIRMED=true).
+  2026-12-09, 0 mismatch(es)“. Master-Client-ID 30 belegt: der Abgleich vom 11.12. lief
+  als clientId 30 und hat die Ausführung von clientId 10 importiert (das Kriterium von
+  scripts/check_recon_master_client.py). Noch ausstehend: RECON_MASTER_CLIENT_CONFIRMED=true
+  in der VPS-.env setzen und nts-trading neu starten (Freigabe Lenni angefragt 2026-12-12).
 - A3 Broker-Auszug (2026-12-03): IBKR-Flex-CSV in nts-research-bank
   snapshots/2026-12-03_ibkr-flex/ (NAV ab 03.06., Ausführungen 04.06.–25.11.). Abgleich:
   nur die 7 bekannten fehlenden Kaufzeilen (UFPI×4, CACI×2, TXRH×1), Depotwert ±0,2 %.
@@ -62,19 +65,18 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- C8a Doku und tote Dateien: PR 15 (2026-12-11).
+- C8b alte Earnings-Sammler: PR C8B_PR (2026-12-12). Schlussverdikt der Q2-Quellen-Eval in
+  docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md (Termine: yfinance trifft am besten, ist
+  aber zu 14,5 % veraltet; EPS: Finnhub am schnellsten, yfinance weicht am häufigsten ab;
+  D9 sammelt Finnhub + Yahoo bereits). Entfernt: earnings_source_eval.py,
+  _yf_eval_fetch.py, capture_preann_estimates.py (Q-013, Timer seit 25.11. aus, letzte
+  Zeile 28.07.), deren Tests und Units. Deploy: Timer nts-earnings-eval-cal/-eps stoppen,
+  Unit-Dateien nts-earnings-eval-*, nts-preann-estimates.*, nts-earnings-probe.* vom VPS
+  entfernen; Datenbanken bleiben als Archiv.
 
 ## Offen, in dieser Reihenfolge
 1. C8 Aufräumen in drei PRs (Entscheidung Lenni 2026-12-10; ungenutzte Skripte werden
-   gelöscht, nicht archiviert). C8a Doku und tote Dateien siehe „In Arbeit“.
-   C8b alte Earnings-Sammler neben D9: die Q2-Quellen-Eval (scripts/earnings_source_eval.py
-   + _yf_eval_fetch.py, eigene DB earnings_source_eval.db, Verdikt seit 2026-11-20 fällig)
-   und der Benzinga-T-1-Abzug Q-013 (capture_preann_estimates.py, Tabelle in
-   news_trading.db): prüfen, ob sie noch laufen, Verdikt schreiben, dann abschalten oder
-   in D9 aufgehen lassen; deployment/nts-earnings-eval-*.service/.timer liegen außerhalb
-   deployment/systemd/ und fehlen in dessen README; VPS-Units
-   nts-earnings-probe.service/.timer ohne Repo-Gegenstück; backup_db.py sichert nur eine
-   DB pro Lauf, keine Sicherung für earnings_source_eval.db.
+   gelöscht, nicht archiviert). C8a erledigt, C8b siehe „In Arbeit“.
    C8c Code (zuletzt, eigener Deploy): coordinator.py in Signal/Ausführung trennen,
    Pipeline-Kopien auf eine, tote Zeilen löschen, Kelly-Zweig/VaR raus;
    PortfolioManager-CLI-Warnungen (Sektor-% relativ zu Positionen statt Konto);
@@ -84,13 +86,17 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
    entrypoint.sh, daher Code-Änderung); Railway-Reste im Code (RAILWAY_*-Variablen in
    scheduler/daily_runner.py, /data-Pfad in storage/database.py, api/main.py,
    clean_ghost_trades.py, Standard-URL in mcp_server/server.py);
-   IBKRTrader.is_market_open prüft die Marktzeit nicht wirklich.
+   IBKRTrader.is_market_open prüft die Marktzeit nicht wirklich; trade_history.pnl ist
+   ohne Provision (AAPL 11.12.: NTS −946,72, IBKR −948,24 USD, Differenz = 1,52 USD
+   Verkaufsprovision; die Provision steht nur in broker_executions).
    Noch offen aus C8a, braucht Lennis Entscheidung: Betriebs-Doku aus der Zeit vor dem
    VPS (RUNBOOK, OPERATIONS, TROUBLESHOOTING, COST_MONITORING, USER_MANUAL, SETUP_GUIDE,
    HOW_TO_USE; lokaler Betrieb, sqlite3-CLI, Railway-Kosten) überarbeiten oder löschen;
    README/ARCHITECTURE an den Code. Repo-Ordner auf dem VPS: leere news_trading.db mit
-   -wal/-shm, also öffnet ein Prozess sie noch (Pfad-Default „news_trading.db“ relativ);
-   herausfinden welcher, dann Datei löschen.
+   -wal/-shm, also öffnet ein Prozess sie noch (Pfad-Default „news_trading.db“ relativ).
+   Stand 2026-12-12: kein Prozess hält sie offen, Datei zuletzt geändert 29.03., die -shm
+   wurde am 10.12. um 06:07 angefasst, kurz vor dem Neustart von nts-mcp/nts-api; der
+   Verdacht liegt also bei einem der beiden beim Start. Prüfen, dann Datei löschen.
 2. B6 zweite Kursquelle: neu zuschneiden. Lenni hat kein IBKR-Marktdaten-Abo
    (2026-12-10), IBKR liefert also nur verzögerte Kurse. Seit B5 löst IBKR Stop und
    Take-Profit selbst aus; yfinance bestimmt nur noch das Nachziehen des Stops und die
@@ -103,7 +109,10 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
    2026-12-10: erst angehen, wenn die Arbeit am System vorerst abgeschlossen ist; dann
    beginnt die Phase „Arbeit und Analyse mit dem System vertiefen“, zu der die
    Erweiterung gehört. Kandidaten können aus der D9-Historie (News + Earnings für
-   S&P 100 + NTS-Namen) kommen, sobald dort genug Daten liegen.
+   S&P 100 + NTS-Namen) kommen, sobald dort genug Daten liegen. Für dieselbe Phase
+   (Befund C8b, 2026-12-12): PEAD liest Termine und EPS über yfinance, und yfinance-EPS
+   wich in der Q2-Eval bei 5 von 6 Abweichungen von Finnhub ab (z. B. META 21.10.: 3,83
+   statt 7,40). Das trifft die PEAD-Überraschung direkt.
 
 ## Nicht Teil von NTS
 - Numerai (nts_signals) wird separat betrieben; Ausfall 2026-12-02 (signals/v2.1) dort.

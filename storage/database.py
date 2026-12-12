@@ -630,11 +630,11 @@ class Database:
                 );
 
                 -- Benzinga PRE-ANNOUNCEMENT estimate snapshot sidecar
-                -- (Q-013 Step 4).  RECORDED-ONLY, fully isolated: nothing in
-                -- the live trading / signal / execution path reads or writes
-                -- this.  A standalone daily timer (scripts/capture_preann_
-                -- estimates.py) snapshots Benzinga's CURRENT consensus
-                -- estimate at T-1 for upcoming reporters, so a FUTURE
+                -- (Q-013 Step 4).  ARCHIVE since C8b (2026-12-12): the
+                -- capture script and its timer were removed; the table keeps
+                -- its 1,665 rows (last capture 2026-07-28) and nothing
+                -- writes it any more.  It held a daily snapshot of
+                -- Benzinga's CURRENT consensus estimate at T-1 for upcoming reporters, so a FUTURE
                 -- analysis can compare it against Benzinga's historical
                 -- record for the same event and certify whether Benzinga
                 -- preserves the pre-announcement estimate (PIT) or restates

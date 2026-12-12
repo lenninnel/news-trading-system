@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-12 — Cleanup: old earnings collectors (C8b)
+
+- **Verdict** of the Q2 earnings-source eval (due since 2026-11-20): `docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md`. 24 realized events: yfinance lists dates best (24/24 within ±1 day) but 14.5 % of its rows carry an already-past date; Finnhub has EPS actuals fastest (20/24 same day) but missed 5 dates and was ~1 week off 4 times; yfinance EPS disagreed with Finnhub + Alpha Vantage in 5 of 6 cases. Alpha Vantage (budget) and FMP (HTTP 403) out. D9 (`finance_lab.db`) already collects Finnhub + Yahoo, so the eval ends.
+- **Removed**: `scripts/earnings_source_eval.py`, `scripts/_yf_eval_fetch.py`, `scripts/capture_preann_estimates.py` (Q-013 Benzinga T-1 snapshot, timer disabled since 2026-11-25, last row 2026-07-28), their tests, `deployment/nts-earnings-eval-{cal,eps}.{service,timer}`, `deployment/systemd/nts-preann-estimates.{service,timer}`.
+- **Kept**: the table `benzinga_estimate_preann_snapshot` (schema comment now says archive) and the databases `earnings_source_eval.db` / `earnings_source_probe.db` on the VPS as read-only archives.
+- **No runtime change**: nothing the daemon, API, MCP or the D9 timers import was removed.
+
 ### 2026-12-11 — Cleanup: docs and dead files (C8a)
 
 - **Removed (unused)**: `track.py` (manual CLI, replaced by `scheduler/daily_runner.py --now`; its tests in `tests/test_no_default_balance.py` dropped, the Telegram daily-summary rendering test kept), `scheduler/install_cron.sh`, `monitoring/price_monitor.py` + `tests/test_price_monitor_hours.py` (a second, older stop watcher with its own SELL path; only the Railway setup started it), the Railway / Render / PostgreSQL deployment set (`deployment/deploy_railway.sh`, `deploy.sh`, `railway_config.py`, `.env.railway.template`, `health_server.py`, `migrate_to_postgres.py`, `test_migration.py`, `test_docker.sh`, `test_docker_local.sh`, `run_tests.sh`, `.railwayignore`), the old setup scripts `deployment/hetzner_setup.sh`, `setup_env.sh`, `backup_db.sh` (superseded by `scripts/backup_db.py` + `nts-backup.timer`), `deployment/setup_ibgateway_hetzner.sh` (IBC 3.18 / `/opt/ibc`; the VPS runs IBC 3.23 in `/opt/ibc-3.23`), `docs/DEPLOYMENT_CHECKLIST.md`.
