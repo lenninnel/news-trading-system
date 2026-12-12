@@ -65,7 +65,7 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- C8b alte Earnings-Sammler: PR C8B_PR (2026-12-12). Schlussverdikt der Q2-Quellen-Eval in
+- C8b alte Earnings-Sammler: PR 16 (2026-12-12). Schlussverdikt der Q2-Quellen-Eval in
   docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md (Termine: yfinance trifft am besten, ist
   aber zu 14,5 % veraltet; EPS: Finnhub am schnellsten, yfinance weicht am häufigsten ab;
   D9 sammelt Finnhub + Yahoo bereits). Entfernt: earnings_source_eval.py,
