@@ -18,11 +18,6 @@ ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-ohl
 ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-ohlc-ingest.timer ~/.config/systemd/user/'
 ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-ohlc-ingest.timer'
 
-# nts-preann-estimates (Q-013 — recorded-only Benzinga T-1 estimate snapshot)
-ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-preann-estimates.service ~/.config/systemd/user/'
-ssh trading-vps 'cp /home/trading/news-trading-system/deployment/systemd/nts-preann-estimates.timer ~/.config/systemd/user/'
-ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-preann-estimates.timer'
-
 # D9 Finance Lab: news archive (15 min), earnings snapshot (11:30 UTC), lab DB backup (03:30 UTC)
 ssh trading-vps 'cd ~/news-trading-system && cp deployment/systemd/nts-lab-news.{service,timer} deployment/systemd/nts-lab-earnings.{service,timer} deployment/systemd/nts-backup-lab.{service,timer} ~/.config/systemd/user/'
 ssh trading-vps 'systemctl --user daemon-reload && systemctl --user enable --now nts-lab-news.timer nts-lab-earnings.timer nts-backup-lab.timer'
@@ -48,7 +43,7 @@ the watchdog behaves.
 ## Verify
 
 ```bash
-ssh trading-vps 'systemctl --user list-timers --no-pager | grep -E "nts-backup|nts-ohlc-ingest|nts-preann-estimates|nts-watchdog"'
+ssh trading-vps 'systemctl --user list-timers --no-pager | grep -E "nts-backup|nts-ohlc-ingest|nts-lab|nts-watchdog"'
 ssh trading-vps 'cd ~/news-trading-system && set -a && . ./.env && set +a && /usr/bin/python3 scripts/watchdog.py --dry-run --heartbeat'   # preview, sends nothing
 ssh trading-vps 'systemctl --user start nts-alert@selftest.service'   # end-to-end OnFailure chain → one "❌ selftest FAILED" message
 
@@ -94,7 +89,13 @@ ssh trading-vps 'journalctl --user -u nts-ohlc-ingest -n 30 --no-pager'
   Posts unit result + journal tail.)
 - crontab (user `trading`, not a unit): `0 23 * * * … scripts/update_outcomes.py --backfill --quiet`
   — the outcome tracker's safety net after EOD (same tracker, `daily_ohlc` only, idempotent).
-- nts-preann-estimates.timer (daily 11:00 UTC — Q-013 recorded-only Benzinga T-1 pre-announcement estimate snapshot into `benzinga_estimate_preann_snapshot`; standalone, off the trading path)
+- nts-lab-news.timer / nts-lab-earnings.timer / nts-backup-lab.timer (D9 Finance Lab, see above).
+
+Removed in C8b (2026-12-12): the Q2 earnings-source eval
+(`nts-earnings-eval-cal/-eps`), the Q-013 Benzinga T-1 snapshot
+(`nts-preann-estimates`) and the VPS-only `nts-earnings-probe`. Verdict:
+`docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md`. Their databases stay on
+the VPS as read-only archives.
 
 Of the four long-running services only `nts-mcp.service` is captured
 here (moved from `deployment/` in C8a, 2026-12-11); for nts-trading,

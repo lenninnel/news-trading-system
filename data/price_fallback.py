@@ -59,8 +59,8 @@ _YF_CHART_URL  = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
 
 
 # Env var names accepted for the Alpha Vantage key.  The production .env
-# carries ALPHA_VANTAGE_API_KEY (the name scripts/earnings_source_eval.py
-# reads); this module historically read only ALPHA_VANTAGE_KEY, which left
+# carries ALPHA_VANTAGE_API_KEY (the name the former earnings-source eval
+# read); this module historically read only ALPHA_VANTAGE_KEY, which left
 # Level 1 silently inactive.  Both spellings are honoured; the first
 # non-empty one wins.
 _AV_KEY_ENV_VARS = ("ALPHA_VANTAGE_KEY", "ALPHA_VANTAGE_API_KEY")

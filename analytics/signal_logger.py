@@ -195,8 +195,8 @@ class SignalLogger:
                 except Exception:
                     pass  # column already exists
                 # B3 (A1): forward_signals vote-vector columns.  Same
-                # idempotent-ALTER pattern as earnings_source_eval
-                # (time_of_day): swallow only "duplicate column".
+                # idempotent-ALTER pattern as above: swallow only
+                # "duplicate column".
                 for col, typedef in _FORWARD_VOTE_COLUMNS:
                     try:
                         conn.execute(
