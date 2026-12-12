@@ -11,8 +11,6 @@ import sys
 import os
 from unittest.mock import MagicMock, patch
 
-import numpy as np
-import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -393,68 +391,6 @@ class TestHistoricalKelly:
         # Falls back to _kelly_fraction(75) ≈ 0.194
         if not result["skipped"]:
             assert result["kelly_fraction"] > 0.10  # confidence-based, not fixed 2%
-
-
-# ===========================================================================
-# Portfolio VaR — parametric Value-at-Risk
-# ===========================================================================
-
-def _make_synthetic_prices(tickers: list[str], n_days: int = 252) -> pd.DataFrame:
-    """Generate synthetic daily close prices for testing."""
-    np.random.seed(42)
-    dates = pd.bdate_range(end="2026-03-28", periods=n_days)
-    data = {}
-    for t in tickers:
-        # Random walk with ~0.5% daily vol
-        returns = np.random.normal(0.0005, 0.005, n_days)
-        prices = 100 * np.exp(np.cumsum(returns))
-        data[t] = prices
-    return pd.DataFrame(data, index=dates)
-
-
-class TestPortfolioVar:
-    def test_portfolio_var_calculation(self):
-        """VaR is computed correctly for a 2-stock portfolio."""
-        agent = make_agent()
-        positions = [
-            {"ticker": "AAPL", "current_value": 5000.0},
-            {"ticker": "META", "current_value": 5000.0},
-        ]
-        prices_df = _make_synthetic_prices(["AAPL", "META"])
-
-        # Build a multi-level column DataFrame matching yf.download output
-        close_df = prices_df.copy()
-        close_df.columns = pd.MultiIndex.from_product(
-            [["Close"], close_df.columns])
-
-        with patch("agents.risk_agent.yf.download", return_value=close_df):
-            result = agent.calculate_portfolio_var(positions)
-
-        assert result["var_1day"] > 0
-        assert result["var_5day"] > result["var_1day"]
-        assert 0 < result["var_1day_pct"] < 1.0
-        assert isinstance(result["should_halt"], bool)
-        assert "reasoning" in result
-
-    def test_var_empty_positions(self):
-        """Empty positions → zero VaR, no halt."""
-        agent = make_agent()
-        result = agent.calculate_portfolio_var([])
-        assert result["var_1day"] == 0.0
-        assert result["should_halt"] is False
-
-    def test_var_single_position(self):
-        """Single position degenerates to individual stock VaR."""
-        agent = make_agent()
-        positions = [{"ticker": "AAPL", "current_value": 10_000.0}]
-        prices_df = _make_synthetic_prices(["AAPL"])
-
-        # Single ticker — yf.download returns flat columns
-        with patch("agents.risk_agent.yf.download", return_value=prices_df.rename(
-            columns={"AAPL": "Close"})):
-            result = agent.calculate_portfolio_var(positions)
-
-        assert result["var_1day"] > 0
 
 
 # ===========================================================================

@@ -11,7 +11,7 @@ Usage:
 
 Environment:
     NTS_API_URL  Base URL of the NTS FastAPI service.
-                 Default: https://news-trading-system-production.up.railway.app
+                 Default: http://localhost:8001 (nts-api on the VPS)
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from mcp.types import TextContent, Tool
 
 _API_URL = os.environ.get(
     "NTS_API_URL",
-    "https://news-trading-system-production.up.railway.app",
+    "http://localhost:8001",
 ).rstrip("/")
 
 _TIMEOUT = 15  # seconds

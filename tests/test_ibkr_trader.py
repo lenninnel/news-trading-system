@@ -488,16 +488,23 @@ class TestDifferentiatedOrderTimeout:
 class TestIBKRMarketHours:
 
     def test_is_market_open(self):
-        """is_market_open returns True when reqMarketDataType succeeds."""
+        """is_market_open follows the NYSE calendar, not the Gateway."""
+        from datetime import datetime, timezone
         trader, mock_ib, _ = _make_trader()
-        mock_ib.reqMarketDataType.return_value = None
-        assert trader.is_market_open() is True
+        # Thu 2026-12-10 15:00 UTC = 10:00 New York → open
+        assert trader.is_market_open(datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)) is True
+        mock_ib.reqMarketDataType.assert_not_called()
 
     def test_is_market_closed(self):
-        """is_market_open returns False when reqMarketDataType raises."""
-        trader, mock_ib, _ = _make_trader()
-        mock_ib.reqMarketDataType.side_effect = Exception("no data")
-        assert trader.is_market_open() is False
+        """Closed before the open, on weekends and on NYSE holidays."""
+        from datetime import datetime, timezone
+        trader, _, _ = _make_trader()
+        # 14:00 UTC = 09:00 New York, before the open
+        assert trader.is_market_open(datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc)) is False
+        # Saturday
+        assert trader.is_market_open(datetime(2026, 12, 12, 16, 0, tzinfo=timezone.utc)) is False
+        # Christmas Day 2026 (Friday)
+        assert trader.is_market_open(datetime(2026, 12, 25, 16, 0, tzinfo=timezone.utc)) is False
 
 
 # ── Non-US symbol guard ──────────────────────────────────────────────────────

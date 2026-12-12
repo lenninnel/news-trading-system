@@ -56,12 +56,8 @@ Requires:
 from __future__ import annotations
 
 import logging
-import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
-
-import numpy as np
-import yfinance as yf
 
 from agents.base_agent import BaseAgent
 from config.settings import (
@@ -104,9 +100,6 @@ _WIN_PROB_RANGE         = 0.30   # additional range driven by confidence
 _HISTORICAL_KELLY_MIN_TRADES = 10  # need ≥10 outcomes for historical Kelly
 _HISTORICAL_KELLY_CAP        = 0.05  # 5 % hard cap per position
 _HISTORICAL_KELLY_FALLBACK   = 0.02  # fixed 2 % when insufficient data
-
-# Portfolio VaR z-scores (avoids scipy dependency)
-_Z_SCORES: dict[float, float] = {0.90: 1.282, 0.95: 1.645, 0.99: 2.326}
 
 # Regime-based position multipliers
 _REGIME_MULTIPLIER: dict[str, float] = {
@@ -705,114 +698,6 @@ class RiskAgent(BaseAgent):
                 return [dict(r) for r in rows]
         except Exception:
             return []
-
-    # ------------------------------------------------------------------
-    # Portfolio VaR
-    # ------------------------------------------------------------------
-
-    def calculate_portfolio_var(
-        self,
-        positions: list[dict],
-        confidence_level: float = 0.95,
-        lookback_days: int = 252,
-    ) -> dict:
-        """
-        Parametric Value-at-Risk for the current portfolio.
-
-        Args:
-            positions:        List of dicts with ``ticker`` and ``current_value``.
-            confidence_level: Confidence level (0.90, 0.95, or 0.99).
-            lookback_days:    Trading days of history for covariance estimation.
-
-        Returns:
-            dict with var_1day, var_1day_pct, var_5day, should_halt, reasoning.
-        """
-        if not positions:
-            return {
-                "var_1day": 0.0, "var_1day_pct": 0.0, "var_5day": 0.0,
-                "should_halt": False, "reasoning": "No positions.",
-            }
-
-        total_value = sum(p.get("current_value", 0) for p in positions)
-        if total_value <= 0:
-            return {
-                "var_1day": 0.0, "var_1day_pct": 0.0, "var_5day": 0.0,
-                "should_halt": False, "reasoning": "Portfolio value is zero.",
-            }
-
-        # Convert XETRA tickers for yfinance
-        raw_tickers = [p["ticker"] for p in positions]
-        yf_tickers = [self._yf_ticker(t) for t in raw_tickers]
-        weights = np.array([p.get("current_value", 0) / total_value for p in positions])
-
-        # Fetch historical prices
-        try:
-            period = "1y" if lookback_days <= 252 else f"{lookback_days}d"
-            data = yf.download(
-                yf_tickers, period=period, interval="1d",
-                progress=False, auto_adjust=True,
-            )
-            if data.empty:
-                return {
-                    "var_1day": 0.0, "var_1day_pct": 0.0, "var_5day": 0.0,
-                    "should_halt": True,
-                    "reasoning": "No price data available — halting conservatively.",
-                }
-
-            # Extract Close prices
-            if len(yf_tickers) == 1:
-                closes = data[["Close"]].rename(columns={"Close": yf_tickers[0]})
-            else:
-                closes = data["Close"]
-
-            # Daily log returns
-            returns = np.log(closes / closes.shift(1)).dropna()
-            if returns.empty or len(returns) < 20:
-                return {
-                    "var_1day": 0.0, "var_1day_pct": 0.0, "var_5day": 0.0,
-                    "should_halt": True,
-                    "reasoning": "Insufficient return data — halting conservatively.",
-                }
-
-            # Covariance matrix
-            cov_matrix = returns.cov().values
-
-            # Portfolio variance and std
-            port_variance = float(weights @ cov_matrix @ weights)
-            port_daily_std = math.sqrt(port_variance)
-
-            # z-score
-            z = _Z_SCORES.get(confidence_level, 1.645)
-
-            var_1day = z * port_daily_std * total_value
-            var_1day_pct = z * port_daily_std
-            var_5day = var_1day * math.sqrt(5)
-            should_halt = var_1day_pct > 0.03
-
-            reasoning = (
-                f"1-day VaR at {confidence_level:.0%}: "
-                f"${var_1day:,.2f} ({var_1day_pct:.2%} of portfolio). "
-            )
-            if should_halt:
-                reasoning += "HALT: exceeds 3% threshold."
-            else:
-                reasoning += "Within acceptable limits."
-
-            return {
-                "var_1day": round(var_1day, 2),
-                "var_1day_pct": round(var_1day_pct, 4),
-                "var_5day": round(var_5day, 2),
-                "should_halt": should_halt,
-                "reasoning": reasoning,
-            }
-
-        except Exception as exc:
-            log.warning("Portfolio VaR calculation failed: %s", exc)
-            return {
-                "var_1day": 0.0, "var_1day_pct": 0.0, "var_5day": 0.0,
-                "should_halt": True,
-                "reasoning": f"VaR calculation failed ({exc}) — halting conservatively.",
-            }
 
     @staticmethod
     def _yf_ticker(ticker: str) -> str:

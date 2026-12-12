@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-12 — Cleanup: code leftovers (C8c-1)
+
+- **Railway removed from the code**: `_runner_id` no longer reads `RAILWAY_*`; `_is_execution_allowed` allows trading only with `EXECUTE_TRADES=true` (before, `RAILWAY_ENVIRONMENT` also allowed it); `storage.database._resolve_db_path` and `api.main._resolve_db_path` no longer prefer a writable `/data`; `mcp_server/server.py` defaults to `http://localhost:8001`.
+- **Startup ghost cleanup removed**: `scripts/clean_ghost_trades.py` deleted, together with its call at daemon start and in `entrypoint.sh` (it deleted trades/positions at fixture prices on every start).
+- **Dead reports removed**: `PortfolioManager.get_diversification_metrics / get_correlation_matrix / check_risk_limits / rebalance_if_needed / capacity_summary / _count_violations_today` and the `python -m execution.portfolio_manager` CLI that alone used them; `RiskAgent.calculate_portfolio_var` (VaR, only tests called it). Unused imports dropped.
+- **Fixed**: `IBKRTrader.is_market_open` now asks the NYSE calendar (`data.market_calendar.is_us_rth`); before it returned True whenever connected. No production caller.
+- **Not in this PR**: coordinator split and the Kelly fallback (see `docs/ROADMAP_NTS.md`, C8c-2).
+
 ### 2026-12-12 — Cleanup: old earnings collectors (C8b)
 
 - **Verdict** of the Q2 earnings-source eval (due since 2026-11-20): `docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md`. 24 realized events: yfinance lists dates best (24/24 within ±1 day) but 14.5 % of its rows carry an already-past date; Finnhub has EPS actuals fastest (20/24 same day) but missed 5 dates and was ~1 week off 4 times; yfinance EPS disagreed with Finnhub + Alpha Vantage in 5 of 6 cases. Alpha Vantage (budget) and FMP (HTTP 403) out. D9 (`finance_lab.db`) already collects Finnhub + Yahoo, so the eval ends.

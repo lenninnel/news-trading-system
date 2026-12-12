@@ -341,13 +341,10 @@ def _runner_id() -> str:
     """Stable identifier for *this* daemon process.
 
     Used in logs / Telegram so that two daemons firing the same session
-    after a Railway rolling deploy can be told apart at a glance.
+    can be told apart at a glance.
     """
     return (
-        os.environ.get("RAILWAY_REPLICA_ID")
-        or os.environ.get("RAILWAY_DEPLOYMENT_ID")
-        or os.environ.get("RAILWAY_GIT_COMMIT_SHA", "")[:7]
-        or os.environ.get("HOSTNAME")
+        os.environ.get("HOSTNAME")
         or f"pid-{os.getpid()}"
     )
 
@@ -358,24 +355,16 @@ def _is_execution_allowed() -> tuple[bool, str]:
 
     Returns (allowed, reason).
 
-    Rules:
-      1. EXECUTE_TRADES=false  → blocked (explicit toggle)
-      2. Not on Railway AND EXECUTE_TRADES not explicitly "true"
-         → blocked (prevents accidental local execution)
-      3. Otherwise → allowed
+    Only EXECUTE_TRADES=true allows it (the VPS .env sets it); anything
+    else blocks, so a local run never trades by accident.  Before C8c a
+    RAILWAY_ENVIRONMENT variable also allowed it.
     """
     env_val = os.environ.get("EXECUTE_TRADES", "").strip().lower()
-
-    # Explicit disable
+    if env_val == "true":
+        return True, "ok"
     if env_val == "false":
         return False, "EXECUTE_TRADES=false"
-
-    # Local safety: block unless explicitly opted-in
-    on_railway = bool(os.environ.get("RAILWAY_ENVIRONMENT"))
-    if not on_railway and env_val != "true":
-        return False, "not running on Railway and EXECUTE_TRADES != true"
-
-    return True, "ok"
+    return False, "EXECUTE_TRADES != true"
 
 
 class DailyScheduler:
@@ -896,42 +885,6 @@ class DailyScheduler:
                  len(self._full_watchlist))
         print(f"[scheduler] Daemon started — full watchlist: "
               f"{', '.join(self._full_watchlist)}", flush=True)
-
-        # Startup sanity: purge ghost positions AND trades with known
-        # test-fixture prices. Mechanism is an exact-match whitelist
-        # (see scripts/clean_ghost_trades.py:_KNOWN_TEST_PRICES) NOT a
-        # <$200 threshold — the threshold approach deleted real TOL/XOM
-        # trades on 2026-05-05 (fixed in commit 0bf2ba0).
-        try:
-            from scripts.clean_ghost_trades import clean_ghost_data, _resolve_db_path
-            db_path = _resolve_db_path()
-            result = clean_ghost_data(db_path, apply=True)
-            n_pos = result["deleted_positions"]
-            n_trades = result["deleted_trades"]
-            if n_pos or n_trades:
-                log.warning(
-                    "[startup] Ghost cleanup: deleted %d positions, %d trades (fixture-price match)",
-                    n_pos, n_trades,
-                )
-                print(f"[scheduler] Startup cleanup: removed {n_pos} ghost positions, "
-                      f"{n_trades} ghost trades", flush=True)
-                if self._tg:
-                    try:
-                        details = ", ".join(
-                            f"{p['ticker']} @${p['avg_price']:.2f}"
-                            for p in result["ghost_positions"]
-                        )
-                        self._tg._send(
-                            f"\u26a0\ufe0f *Startup ghost cleanup*\n"
-                            f"Deleted {n_pos} positions, {n_trades} trades (fixture-price match)\n"
-                            f"Positions: {details or 'none'}"
-                        )
-                    except Exception:
-                        pass
-            else:
-                log.info("[startup] Ghost cleanup: database clean")
-        except Exception as exc:
-            log.warning("Startup ghost cleanup failed: %s", exc)
 
         # Startup notification so we know the daemon is alive
         if self._tg:

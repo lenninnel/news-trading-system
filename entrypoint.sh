@@ -47,12 +47,6 @@ for i in $(seq 1 60); do
     sleep 1
 done
 
-# Clean ghost positions/trades from previous runs (belt-and-suspenders).
-# The daemon also runs this at startup, but doing it here catches issues
-# even if the daemon import fails.
-echo "[entrypoint] Cleaning ghost trades from DB..."
-python3 scripts/clean_ghost_trades.py --apply 2>&1 || echo "[entrypoint] Ghost cleanup skipped (non-fatal)"
-
 # Start daemon scheduler in background
 echo "[entrypoint] Starting daemon scheduler (4 runs/day, weekdays UTC)..."
 python3 -m scheduler.daily_runner --daemon 2>&1 &

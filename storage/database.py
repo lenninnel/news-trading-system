@@ -172,10 +172,10 @@ def _retry_on_locked(func):
 
 
 def _resolve_db_path(default: str = DB_PATH) -> str:
-    """Use a Railway persistent volume if /data exists and is writable, else fall back."""
-    railway_dir = "/data"
-    if os.path.isdir(railway_dir) and os.access(railway_dir, os.W_OK):
-        return os.path.join(railway_dir, "news_trading.db")
+    """The SQLite path: DB_PATH from config.settings (env DB_PATH).
+
+    Before C8c a writable /data directory (Railway volume) took precedence.
+    """
     return default
 
 
@@ -183,8 +183,8 @@ class Database:
     """Thin wrapper around a SQLite database for logging trading analysis.
 
     SQLite is used intentionally — it is the right fit for a single-process
-    trading system that runs one daemon per host.  On Railway the DB file
-    lives on a persistent volume (/data).  PostgreSQL is NOT required;
+    trading system that runs one daemon per host (VPS: DB_PATH in .env,
+    ~/trading-data/news_trading.db).  PostgreSQL is NOT required;
     DATABASE_URL is only used by the legacy migration script and the
     docker-compose Postgres service (neither is used in production).
     """

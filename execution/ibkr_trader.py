@@ -849,20 +849,17 @@ class IBKRTrader:
             }
         return self._run_in_ib_loop(_impl, timeout=ORDER_FILL_TIMEOUT + 20.0)
 
-    def is_market_open(self) -> bool:
-        """Check if US market is currently open."""
-        # ib_insync doesn't have a simple market-hours query;
-        # use reqMarketDataType as a proxy — if we can get live data, market is open.
-        def _impl() -> bool:
-            try:
-                self._ib.reqMarketDataType(1)  # live data
-                return True
-            except Exception:
-                return False
-        try:
-            return self._run_in_ib_loop(_impl, timeout=10.0)
-        except TimeoutError:
-            return False
+    def is_market_open(self, now=None) -> bool:
+        """True while the US regular session is open (NYSE calendar).
+
+        Before C8c (2026-12-12) this sent ``reqMarketDataType(1)`` and
+        returned True whenever the call did not raise, i.e. always while
+        connected.  It now asks ``data.market_calendar.is_us_rth`` (holidays
+        and early closes included); no Gateway round trip.
+        """
+        from datetime import datetime as _dt, timezone as _tz
+        from data.market_calendar import is_us_rth
+        return is_us_rth(now or _dt.now(_tz.utc))
 
     # ------------------------------------------------------------------
     # Bar data
