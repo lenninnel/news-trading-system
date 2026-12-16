@@ -33,6 +33,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
+from _async_harness import add_async_feeds, drive_async
+
 import pytest
 
 from analytics.signal_logger import SignalLogger
@@ -205,7 +207,7 @@ def test_solo_vote_attribution(tmp_db):
 
 
 def _integration_coord(monkeypatch, tmp_db):
-    """run_combined harness: real db + real fusion, everything else mocked."""
+    """analyse_ticker_async harness: real db + real fusion, everything else mocked."""
     coord = _bare_coord(tmp_db)
 
     monkeypatch.setattr(
@@ -218,6 +220,7 @@ def _integration_coord(monkeypatch, tmp_db):
     coord.regime_agent = MagicMock()
     coord.regime_agent.run.return_value = {}
     coord.regime_detector = MagicMock()
+    add_async_feeds(coord)
 
     coord.run = MagicMock(return_value={
         "ticker": "NVDA",
@@ -265,8 +268,8 @@ def test_executed_buy_writes_exactly_one_attribution_row(
 ):
     coord = _integration_coord(monkeypatch, tmp_db)
 
-    result = coord.run_combined(
-        "NVDA", verbose=False, account_balance=10_000.0,
+    result = drive_async(
+        coord, "NVDA", account_balance=10_000.0,
         execute=True, session="US_OPEN",
     )
 
@@ -551,8 +554,8 @@ def test_attribution_failure_logs_error_and_trade_completes(
     )
 
     with caplog.at_level(logging.ERROR, logger="orchestrator.coordinator"):
-        result = coord.run_combined(
-            "NVDA", verbose=False, account_balance=10_000.0,
+        result = drive_async(
+            coord, "NVDA", account_balance=10_000.0,
             execute=True, session="US_OPEN",
         )
 

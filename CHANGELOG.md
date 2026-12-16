@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### 2026-12-16 — main.py on the daemon pipeline (C8c-2a)
+
+- **`main.py` combined mode** now runs `Coordinator.analyse_ticker_async` (the pipeline the daemon sessions use) with `session_type="manual"`: full analysis, no forward signal stored for the next session. Output and flags unchanged.
+- **Removed**: the synchronous copy `Coordinator.run_combined` (~330 lines), `scheduler.daily_runner.run_batch_sync` and `daily_runner --benchmark`; unused import `get_strategy` in the coordinator.
+- **Tests**: the cluster-gate and signal-attribution end-to-end tests drive the async pipeline (`tests/_async_harness.py`); new test that a manual run uses the gated RiskAgent levels and stores no forward signal.
+
 ### 2026-12-12 — Cleanup: code leftovers (C8c-1)
 
 - **Railway removed from the code**: `_runner_id` no longer reads `RAILWAY_*`; `_is_execution_allowed` allows trading only with `EXECUTE_TRADES=true` (before, `RAILWAY_ENVIRONMENT` also allowed it); `storage.database._resolve_db_path` and `api.main._resolve_db_path` no longer prefer a writable `/data`; `mcp_server/server.py` defaults to `http://localhost:8001`.

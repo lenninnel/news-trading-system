@@ -9,7 +9,7 @@ Single-agent pipeline (unchanged, backward-compatible):
     4. Aggregate      → compute average sentiment score → BUY / SELL / HOLD
     5. Database       → persist run + headline scores
 
-Combined pipeline (run_combined):
+Combined pipeline (analyse_ticker_async; daemon sessions and main.py):
 
     1–5 above (sentiment)
     6. TechnicalAgent → RSI, MACD, Bollinger, SMA → BUY / SELL / HOLD
@@ -35,11 +35,10 @@ At every ``paper_trader.track_trade`` call site we resolve which strategy
 "owns" the trade and pass it as ``strategy=...`` so trade_history captures
 attribution at the moment of execution.  Resolution rules:
 
-    PEAD path (run_combined PEAD branch)         → "PEAD"
-    PEAD-overridden cluster (run_combined_us_open
+    PEAD path (analyse_ticker_async PEAD branch) → "PEAD"
+    PEAD-overridden cluster (full async pipeline
         when ``strat_name == "PEAD"``)           → "PEAD"
-    Cluster-fused run_combined                   → "Combined"
-    Cluster-fused run_combined_us_open           → "Combined"
+    Cluster-fused analyse_ticker_async           → "Combined"
     Cached US_OPEN executor                      → passes through
         ``strat_name`` (already resolved from
         ``signal_events.strategy`` / forward
@@ -142,7 +141,7 @@ from strategies.momentum import MomentumStrategy
 from strategies.news_catalyst import NewsCatalystStrategy
 from strategies.pead_strategy import PEADStrategy
 from strategies.pullback import PullbackStrategy
-from strategies.router import get_strategy, strategy_label
+from strategies.router import strategy_label
 
 # Maps (sentiment_signal, technical_signal) → combined label
 _FUSION_TABLE: dict[tuple[str, str], str] = {
@@ -190,7 +189,10 @@ class Coordinator:
     Examples::
 
         # Combined (default) mode
-        report = Coordinator().run_combined("AAPL", account_balance=nav)
+        report = asyncio.run(Coordinator().analyse_ticker_async(
+            "AAPL", account_balance=nav, session_type="manual",
+            api_semaphore=asyncio.Semaphore(5),
+            data_semaphore=asyncio.Semaphore(10), db_lock=asyncio.Lock()))
         print(report["combined_signal"])  # "STRONG BUY", "WEAK SELL", ...
 
         # Sentiment only (backward-compatible)
@@ -1615,339 +1617,6 @@ class Coordinator:
             "source_breakdown": breakdown,
         }
 
-    def run_combined(
-        self,
-        ticker: str,
-        verbose: bool = True,
-        *,
-        account_balance: float,
-        execute: bool = False,
-        session: str | None = None,
-    ) -> dict:
-        """
-        Run sentiment, technical, and risk agents, then fuse their signals.
-
-        Args:
-            ticker:          Stock ticker symbol (e.g. "AAPL").
-            verbose:         When True, print step-by-step progress to stdout.
-            account_balance: Account size in USD used for position sizing.
-                             Required — no default (live NetLiquidation, an
-                             IBKR snapshot or an explicit --balance).
-            execute:         When True, execute the trade via PaperTrader.
-
-        Returns:
-            dict with keys:
-                ticker           (str):   The analysed ticker.
-                sentiment        (dict):  Full output of run() — sentiment pipeline.
-                technical        (dict):  Full output of TechnicalAgent.run().
-                combined_signal  (str):   Fused signal label.
-                confidence       (float): Confidence score 0.0–1.0.
-                combined_id      (int):   DB primary key for combined_signals row.
-                risk             (dict):  Full output of RiskAgent.run().
-                execution        (dict|None): PaperTrader result if execute=True.
-        """
-        ticker = ticker.upper()
-
-        # --- Market regime (once per session, cached) ---
-        regime_info: dict = {}
-        try:
-            regime_info = self.regime_agent.run()
-            if verbose:
-                regime = regime_info.get("regime", "UNKNOWN")
-                cached = " (cached)" if regime_info.get("cached") else ""
-                print(f"\n  Market regime: {regime}{cached}")
-        except Exception as exc:
-            if verbose:
-                print(f"\n  [regime detection unavailable: {exc}]")
-
-        # --- Sentiment pipeline ---
-        if verbose:
-            print(f"\n[1/3] Sentiment analysis for {ticker}...")
-        sentiment = self.run(ticker, verbose=verbose)
-
-        # --- Technical pipeline (always run for DB record) ---
-        if verbose:
-            print(f"\n[2/3] Technical analysis for {ticker}...")
-        technical = self.technical_agent.run(ticker)
-        if verbose:
-            ind = technical["indicators"]
-            p = ind.get("price")
-            r = ind.get("rsi")
-            fmt_p = f"{p:.2f}" if p is not None else "N/A"
-            fmt_r = f"{r:.1f}" if r is not None else "N/A"
-            print(f"  Price: {fmt_p}  RSI: {fmt_r}  →  {technical['signal']}")
-
-        # --- Per-ticker regime detection ---
-        ticker_regime = None
-        if ENABLE_REGIME_FILTER:
-            try:
-                bars_for_regime = technical.get("bars")
-                vix_val = regime_info.get("vix")
-                if bars_for_regime is not None and not bars_for_regime.empty:
-                    ticker_regime = self.regime_detector.detect(
-                        ticker, bars_for_regime, vix=vix_val,
-                    )
-                    if verbose:
-                        print(f"  Regime: {ticker_regime.regime} "
-                              f"(ADX={ticker_regime.adx}, VIX={ticker_regime.vix}, "
-                              f"ATR_pct={ticker_regime.atr_percentile:.0f}, "
-                              f"size={ticker_regime.size_multiplier:.0%})")
-            except Exception as exc:
-                log.warning("[%s] Regime detection failed: %s", ticker, exc)
-
-        # --- Strategy votes (Momentum + Pullback + NewsCatalyst) ---
-        # strat_name is kept for downstream labels (result dict, logging).
-        # The router-selected name names the "primary" strategy for
-        # this ticker even though all votes feed into the cluster detector.
-        strat_name = strategy_label(ticker)
-        _regime_name = ticker_regime.regime if ticker_regime else None
-
-        bars = technical.get("bars")
-        strategy_votes = self._gather_strategy_votes(
-            ticker, bars, sentiment,
-            session=session, regime=_regime_name,
-            live_market=sentiment.get("market"),
-        )
-        if verbose and strategy_votes:
-            summary = ", ".join(
-                f"{r.strategy_name}={r.signal}({r.confidence:.0f}%)"
-                for r in strategy_votes
-            )
-            print(f"  Strategy votes: {summary}")
-
-        # --- Fuse via cluster detector (falls back to combine_signals) ---
-        combined_signal, conf, signal_path, vote_ctx = self._fuse_signals(
-            ticker,
-            strategy_votes,
-            sentiment_signal=sentiment["signal"],
-            sentiment_confidence=abs(sentiment["avg_score"]),
-            fallback_technical_signal=technical["signal"],
-            fallback_technical_confidence=technical.get("adjusted_confidence"),
-        )
-
-        # --- Signal-type confidence floors (always applied post-fusion) ---
-        conf_pre_floor = conf
-        conf = self._apply_signal_floor(ticker, combined_signal, conf)
-
-        # --- Persist combined ---
-        combined_id = self.db.log_combined_signal(
-            ticker=ticker,
-            combined_signal=combined_signal,
-            sentiment_signal=sentiment["signal"],
-            technical_signal=technical["signal"],
-            sentiment_score=sentiment["avg_score"],
-            confidence=conf,
-            run_id=sentiment["run_id"],
-            technical_id=technical["signal_id"],
-        )
-
-        # --- Risk sizing ---
-        if verbose:
-            print(f"\n[3/3] Risk sizing for {ticker}...")
-        # Prefer live market price; fall back to technical close price for analysis only
-        market_info = sentiment.get("market") or {}
-        market_price = market_info.get("price")
-        tech_price = technical["indicators"].get("price")
-        price = market_price or tech_price
-        price_is_live = bool(market_price) and not market_info.get("degraded")
-        if not price_is_live and verbose:
-            print(f"  [WARNING] No live market price for {ticker} — using technical close")
-        # Cross-validate: if both prices exist but diverge >20%, abort loudly
-        if market_price and tech_price and tech_price > 0:
-            divergence = abs(market_price - tech_price) / tech_price
-            if divergence > 0.20:
-                msg = (
-                    f"[{ticker}] PRICE MISMATCH ABORT: "
-                    f"market=${market_price:.2f} vs technical=${tech_price:.2f} "
-                    f"({divergence * 100:.0f}% divergence) — possible ghost/stale price"
-                )
-                log.critical(msg)
-                raise RuntimeError(msg)
-
-        # Pre-compute event risk so we can downgrade signals before sizing
-        days_to_earn = get_days_to_earnings(ticker)
-        if days_to_earn is not None and days_to_earn <= 2:
-            event_risk_flag = "earnings_imminent"
-        elif days_to_earn is not None and days_to_earn <= 5:
-            event_risk_flag = "earnings_week"
-        else:
-            event_risk_flag = "none"
-
-        # Use per-ticker regime when available, fall back to broad market
-        _effective_regime = (ticker_regime.regime if ticker_regime
-                             else regime_info.get("regime"))
-        risk = self.risk_agent.run(
-            ticker=ticker,
-            signal=combined_signal,
-            confidence=conf * 100,          # convert 0–1 → 0–100
-            current_price=price,
-            account_balance=account_balance,
-            regime=_effective_regime,
-        )
-
-        # Strategy SL/TP override removed 2026-09-01: the SL leg had been
-        # rejected on every attempt since invariant v2 (audited: 0 journal
-        # adoptions since 2026-08-24, all executed stops match the fresh
-        # RiskAgent calc); the TP leg — ungated by model_mismatch — was
-        # silently adopting stale-price×1.04 levels (all 4 executed BUYs
-        # since 2026-08-24). The RiskAgent ATR path is now the only source
-        # for both levels on this path. Forward-origin gating (level_gate)
-        # is untouched.
-
-        if verbose:
-            if risk["skipped"]:
-                print(f"  No position — {risk['skip_reason']}")
-            else:
-                print(
-                    f"  ${risk['position_size_usd']:,.2f}  "
-                    f"({risk['shares']} shares)  "
-                    f"SL: ${risk['stop_loss']:.2f}  "
-                    f"TP: ${risk['take_profit']:.2f}"
-                    f"  [{strat_name}]"
-                )
-
-        # --- Paper trade execution ---
-        execution = None
-        if execute and not risk["skipped"]:
-            # Guard: abort if price is invalid or not live
-            if not price or price <= 0:
-                if verbose:
-                    print(f"\n  [ABORTED] No valid price for {ticker} — skipping trade")
-            elif not price_is_live:
-                log.warning(
-                    "[%s] Trade blocked — no live market price (price=%s, source=%s, degraded=%s)",
-                    ticker, price, market_info.get("source", "none"),
-                    market_info.get("degraded", "key_missing"),
-                )
-                if verbose:
-                    print(f"\n  [ABORTED] No live market price for {ticker} — refusing to trade on stale data")
-            # Guard: abort if stop_loss or take_profit missing/zero
-            elif not risk.get("stop_loss") or risk["stop_loss"] <= 0 \
-                    or not risk.get("take_profit") or risk["take_profit"] <= 0:
-                if verbose:
-                    print(f"\n  [ABORTED] Missing/invalid stop_loss/take_profit for {ticker}"
-                          f" (SL={risk.get('stop_loss')}, TP={risk.get('take_profit')})")
-            # Guard: skip if position already open (duplicate trade prevention)
-            # Check Alpaca first (source of truth), fall back to local DB
-            elif risk["direction"] == "BUY" and (
-                self._has_alpaca_position(ticker)
-                or self.db.get_portfolio_position(ticker)
-            ):
-                log.info("[%s] Duplicate BUY blocked — position already open", ticker)
-                if verbose:
-                    print(f"\n  [SKIPPED] Position already open for {ticker}")
-            else:
-                # Portfolio-level gate (BUY only)
-                pm_blocked = False
-                if risk["direction"] == "BUY":
-                    proposed_usd = float(risk["shares"]) * float(price)
-                    allowed, pm_reason = self._portfolio_manager.can_add_position(
-                        ticker, strat_name, proposed_usd,
-                        session=session, price=price,
-                    )
-                    if not allowed:
-                        pm_blocked = True
-                        log.info("[%s] PortfolioManager blocked: %s", ticker, pm_reason)
-                        if verbose:
-                            print(f"\n  [SKIPPED] PortfolioManager: {pm_reason}")
-                if pm_blocked:
-                    execution = None
-                elif self._is_eod_buy(session, risk["direction"]):
-                    log.info(
-                        "[%s] EOD BUY signals are advisory only; "
-                        "skipping execution.",
-                        ticker,
-                    )
-                    execution = None
-                else:
-                    # Cluster-fused path (run_combined): the signal that
-                    # triggered this trade is the ensemble verdict over
-                    # Momentum + Pullback + NewsCatalyst votes (signal_path
-                    # is one of CLUSTER, CLUSTER_PARTIAL, FUSION_FALLBACK),
-                    # so the per-trade attribution is "Combined".  Note
-                    # this is *intentionally* distinct from `strat_name`
-                    # (= router primary), which still drives SL/TP and the
-                    # per-strategy portfolio caps.
-                    trade_strategy = (
-                        "PEAD" if strat_name == "PEAD" else "Combined"
-                    )
-                    execution = self.paper_trader.track_trade(
-                        ticker=ticker,
-                        action=risk["direction"],
-                        shares=risk["shares"],
-                        price=price,
-                        stop_loss=risk["stop_loss"],
-                        take_profit=risk["take_profit"],
-                        strategy=trade_strategy,
-                        intended_price=price,
-                    )
-                    # B3 (A6): attribution row immediately after
-                    # track_trade — same run, so evaluated == executed.
-                    try:
-                        self._record_signal_attribution(
-                            execution=execution,
-                            direction=risk["direction"],
-                            ticker=ticker,
-                            session=session,
-                            vote_ctx=vote_ctx,
-                            combined_conf=conf,
-                            conf_pre_floor=conf_pre_floor,
-                            conf_post_floor=conf,
-                            no_vector_reason=(
-                                f"signal_path={signal_path}: no cluster "
-                                "vote vector (CONFLICTING or fallback "
-                                "fusion)"
-                            ),
-                        )
-                    except Exception as exc:
-                        log.error(
-                            "[%s] attribution write failed (non-fatal): %s",
-                            ticker, exc,
-                        )
-                    if execution and execution.get("trade_id"):
-                        try:
-                            if risk["direction"] == "BUY":
-                                self._portfolio_manager.register_position(
-                                    ticker=ticker,
-                                    strategy=strat_name,
-                                    entry_price=execution.get("price", price),
-                                )
-                            else:
-                                self._portfolio_manager.clear_position_meta(ticker)
-                        except Exception as exc:
-                            log.warning(
-                                "[%s] PortfolioManager metadata update failed: %s",
-                                ticker, exc,
-                            )
-                if execution and verbose:
-                    print(f"\n  [EXECUTED] Paper trade #{execution['trade_id']}: "
-                          f"{risk['direction']} {risk['shares']} {ticker} "
-                          f"@ ${price:.2f}")
-
-        final_result = {
-            "ticker": ticker,
-            "sentiment": sentiment,
-            "technical": technical,
-            "combined_signal": combined_signal,
-            "confidence": conf,
-            "combined_id": combined_id,
-            "risk": risk,
-            "account_balance": account_balance,
-            "execution": execution,
-            "event_risk_flag": event_risk_flag,
-            "regime": regime_info,
-            "strategy_name": strat_name,
-            "signal_path": signal_path,
-            "cluster_gate": self._cluster_gate_fields(
-                vote_ctx, combined_signal, signal_path,
-            ),
-        }
-
-        # Signal analytics logging (fire-and-forget)
-        self._log_signal_event(final_result, session=session)
-
-        return final_result
-
     # ------------------------------------------------------------------
     # Async pipeline (for batch / scheduler usage)
     # ------------------------------------------------------------------
@@ -1966,7 +1635,8 @@ class Coordinator:
         scanner_candidates: set[str] | None = None,
     ) -> dict:
         """
-        Async version of ``run_combined()`` with semaphore-controlled phases.
+        The analysis pipeline (daemon sessions and ``main.py``), with
+        semaphore-controlled phases.
 
         Breaks the pipeline into four phases, each guarded by the
         appropriate concurrency primitive:
@@ -1976,8 +1646,6 @@ class Coordinator:
         3. **Technical analysis** (yfinance indicators) — *data_semaphore*
         4. **DB writes, risk sizing, execution** — *db_lock*
 
-        The existing synchronous ``run_combined()`` is unchanged.
-
         Args:
             ticker:          Stock ticker symbol.
             account_balance: Account size in USD.
@@ -1985,10 +1653,13 @@ class Coordinator:
             api_semaphore:   Limits concurrent Claude API calls.
             data_semaphore:  Limits concurrent yfinance / HTTP fetches.
             db_lock:         Serialises all database writes.
-            session_type:    "signal" | "execution" | "monitor".
+            session_type:    "signal" | "execution" | "monitor" |
+                             "pre_signal" | "pead" | "manual" (CLI run:
+                             full pipeline, no forward-signal row).
 
         Returns:
-            Same dict shape as ``run_combined()``, plus ``elapsed_s``.
+            Combined report dict (sentiment, technical, combined signal,
+            risk, execution) plus ``elapsed_s``.
         """
         # ── Dispatch by session type ──────────────────────────────────
         if session_type == "monitor":
@@ -2172,8 +1843,7 @@ class Coordinator:
             )
 
         # ── Signal-type confidence floors (always applied post-fusion) ──
-        # Mirrors the sync run_combined() clamp — without this the async
-        # production path lets WEAK BUY drop below the 0.35 execution gate
+        # Without this clamp the production path lets WEAK BUY drop below the 0.35 execution gate
         # (observed bug: TSLA WEAK BUY 0.41 → 0.26).
         conf_pre_floor = conf
         conf = self._apply_signal_floor(ticker, combined_signal, conf)
@@ -2246,9 +1916,8 @@ class Coordinator:
                 regime=regime_info.get("regime"),
             )
 
-        # Strategy SL/TP override removed 2026-09-01 (see the sync
-        # run_combined() twin above); the RiskAgent ATR path is the only
-        # source for both levels here. Forward-origin gating is untouched.
+        # Strategy SL/TP override removed 2026-09-01; the RiskAgent ATR
+        # path is the only source for both levels here. Forward-origin gating is untouched.
 
         # --- Execution ---
         execution = None
@@ -2300,9 +1969,7 @@ class Coordinator:
                                 ticker,
                             )
                         else:
-                            # Cluster-fused path (run_combined_us_open).
-                            # Same attribution rule as run_combined above:
-                            # the actual signal is the ensemble verdict, so
+                            # Cluster-fused path: the actual signal is the ensemble verdict, so
                             # per-trade strategy = "Combined" (or "PEAD" if
                             # PEAD overrode the cluster, line ~1565).
                             trade_strategy = (
@@ -2880,7 +2547,7 @@ class Coordinator:
                             log.info("[%s] BUY blocked — position already open", ticker)
                         else:
                             # Portfolio-level gate (BUY only). Mirrors the
-                            # gate applied in run_combined / analyse_ticker_async
+                            # gate applied in analyse_ticker_async
                             # so cached US_OPEN executions also respect
                             # max_positions / sector / strategy / deployment caps.
                             pm_blocked = False

@@ -19,8 +19,8 @@ Covers (R-spec v1.1):
         the RiskAgent is the only level source on the analysis paths);
         track_trade AND the stored forward signal both receive the
         fresh RiskAgent values.
-    T5. Same regression shape for the former strategy-override site in
-        run_combined.
+    T5. Manual CLI run (session_type="manual", used by main.py): same
+        gated levels, no forward signal stored.
     T6. Static chokepoint check: coordinator.py contains ZERO direct
         assignments to risk["stop_loss"] / risk["take_profit"] and
         ZERO calls to the single-leg helper (pair function only).
@@ -738,31 +738,33 @@ def _assert_gated_trade(coord, caplog):
     assert "F2-gate" not in caplog.text, "strategy levels must never reach the gate"
 
 
-# ── T5: run_combined strategy-override site ──────────────────────────────
+# ── T5: manual CLI run (main.py) through the async pipeline ─────────────
 
 
-def test_run_combined_strategy_override_removed(monkeypatch, caplog):
+def test_manual_session_uses_gate_and_stores_no_forward_signal(monkeypatch, caplog):
+    """main.py runs analyse_ticker_async with session_type="manual"
+    (the sync run_combined copy was removed in C8c-2a): same gated
+    RiskAgent levels, but no forward signal row for the next session."""
     caplog.set_level(logging.DEBUG, logger="orchestrator.level_gate")
     coord = _make_coordinator(monkeypatch)
 
-    # run_combined sources price from the sentiment pipeline's market info
-    coord.run = MagicMock(return_value={
-        "ticker": "NVDA",
-        "signal": "BUY",
-        "avg_score": 0.5,
-        "run_id": 1,
-        "market": {"price": 100.0},
-    })
+    async def _drive():
+        return await coord.analyse_ticker_async(
+            "NVDA",
+            account_balance=10_000.0,
+            execute=True,
+            api_semaphore=asyncio.Semaphore(4),
+            data_semaphore=asyncio.Semaphore(4),
+            db_lock=asyncio.Lock(),
+            session_type="manual",
+        )
 
-    result = coord.run_combined(
-        "NVDA", verbose=False, account_balance=10_000.0,
-        execute=True, session="US_OPEN",
-    )
+    result = asyncio.run(_drive())
 
     _assert_gated_trade(coord, caplog)
     assert result["risk"]["stop_loss"] == FRESH_SL
     assert result["risk"]["take_profit"] == FRESH_TP
-    assert result["execution"] == {"trade_id": "t-1", "price": 100.0}
+    coord.signal_logger.store_forward_signal.assert_not_called()
 
 
 # ── T4: analyse_ticker_async strategy-override site ──────────────────────

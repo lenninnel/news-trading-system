@@ -163,7 +163,7 @@ class MyAgent(BaseAgent):
 If your agent should be part of the main pipeline, add it to `orchestrator/coordinator.py`:
 
 ```python
-# In Coordinator.__init__ or run_combined()
+# In Coordinator.__init__ or analyse_ticker_async()
 from agents.my_agent import MyAgent
 
 my_agent = MyAgent()

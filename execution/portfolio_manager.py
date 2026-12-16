@@ -344,7 +344,7 @@ class PortfolioManager:
         #     above cannot catch it; this is a per-ticker eligibility gate that
         #     blocks a re-entry within _COOLDOWN_SESSIONS trading sessions of
         #     the last stop-loss exit.  Every caller that can open a position
-        #     (run_combined, run_combined_us_open, the cached US_OPEN executor,
+        #     (analyse_ticker_async, the cached US_OPEN executor,
         #     the PEAD path) comes through here, so this is the single place
         #     the lock lives.  A rejection is written to portfolio_violations
         #     AND to signal_events (reason + remaining sessions) so the effect

@@ -17,6 +17,7 @@ account snapshot (< 24 h); with neither it aborts unless --balance is given.
 """
 
 import argparse
+import asyncio
 
 from config.settings import validate_api_keys
 from execution.account_balance import balance_or_exit
@@ -207,9 +208,17 @@ def main() -> None:
         # The PortfolioManager starts without a balance and refuses every
         # new position until it has one (deployment cap needs the real value).
         coordinator._portfolio_manager.set_account_balance(balance)
-        report = coordinator.run_combined(
-            ticker, account_balance=balance, execute=args.execute,
-        )
+        # Same async pipeline the daemon sessions use; session_type
+        # "manual" runs the full analysis without storing a forward signal.
+        report = asyncio.run(coordinator.analyse_ticker_async(
+            ticker,
+            account_balance=balance,
+            execute=args.execute,
+            api_semaphore=asyncio.Semaphore(5),
+            data_semaphore=asyncio.Semaphore(10),
+            db_lock=asyncio.Lock(),
+            session_type="manual",
+        ))
         print_combined_report(report)
 
 

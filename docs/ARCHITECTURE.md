@@ -293,7 +293,7 @@ NewsFeed.fetch(ticker)
   → Database.log_run()
 ```
 
-**Combined pipeline** (`run_combined()`):
+**Combined pipeline** (`analyse_ticker_async()`, used by the daemon sessions and `main.py`):
 ```
 Coordinator.run(ticker)          # sentiment pipeline
   → TechnicalAgent.run(ticker)
@@ -505,7 +505,7 @@ Complete paper-trade log.
 #### `strategy` values
 
 - **`Momentum`** / **`Pullback`** / **`NewsCatalyst`** — single-strategy attribution, used if a trade is ever placed directly from one of those strategies without going through the cluster fusion. The system currently routes everything through the cluster, so these labels are reserved for future direct-strategy execution paths.
-- **`Combined`** — the trade was triggered by the cluster-fused ensemble verdict over Momentum + Pullback + NewsCatalyst votes. Every trade emitted from `Coordinator.run_combined` / `Coordinator.run_combined_us_open` carries this label, including the `FUSION_FALLBACK` path. This bucket is intentionally distinct from `Momentum`/`Pullback`/`NewsCatalyst`: it represents the ensemble, not any individual contributor.
+- **`Combined`** — the trade was triggered by the cluster-fused ensemble verdict over Momentum + Pullback + NewsCatalyst votes. Every trade emitted from `Coordinator.analyse_ticker_async` carries this label, including the `FUSION_FALLBACK` path. This bucket is intentionally distinct from `Momentum`/`Pullback`/`NewsCatalyst`: it represents the ensemble, not any individual contributor.
 - **`PEAD`** — emitted by the post-earnings-announcement-drift strategy (`PEADStrategy`); a pure-data path that bypasses the cluster.
 - **`NULL`** — pre-2026-05-20 historical rows, or any trade where attribution capture failed (the trade still records — telemetry is failure-soft, never blocks execution).
 

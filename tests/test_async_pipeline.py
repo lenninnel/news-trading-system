@@ -526,10 +526,6 @@ class TestCLIArgs:
         args = _parse_args(["--now", "--balance", "50000"])
         assert args.balance == 50_000.0
 
-    def test_benchmark_flag(self):
-        args = _parse_args(["--benchmark"])
-        assert args.benchmark is True
-
 
 # ══════════════════════════════════════════════════════════════════════
 # run_batch integration
@@ -578,49 +574,3 @@ class TestRunBatch:
         assert batch["success_count"] == 2
         assert batch["fail_count"] == 0
 
-    def test_async_faster_than_sequential(self):
-        """Async with delay should be faster than sequential."""
-        coordinator = _make_stub_coordinator(delay=0.05)
-
-        tickers = ["T1", "T2", "T3", "T4"]
-
-        # Sequential timing
-        t0 = time.monotonic()
-        for t in tickers:
-            try:
-                coordinator.run_combined(t, verbose=False, account_balance=10_000)
-            except Exception:
-                pass
-        sync_time = time.monotonic() - t0
-
-        # Async timing
-        async def _run():
-            api_sem = asyncio.Semaphore(5)
-            data_sem = asyncio.Semaphore(10)
-            db_lock = asyncio.Lock()
-            worker_sem = asyncio.Semaphore(4)
-            tracker = _ProgressTracker(len(tickers))
-
-            tasks = [
-                _process_ticker(
-                    coordinator, t,
-                    account_balance=10_000,
-                    execute=False,
-                    api_semaphore=api_sem,
-                    data_semaphore=data_sem,
-                    db_lock=db_lock,
-                    worker_semaphore=worker_sem,
-                    tracker=tracker,
-                )
-                for t in tickers
-            ]
-            return await asyncio.gather(*tasks)
-
-        t0 = time.monotonic()
-        asyncio.run(_run())
-        async_time = time.monotonic() - t0
-
-        # Async should be noticeably faster (at least 1.5x)
-        assert async_time < sync_time * 0.9, (
-            f"Async ({async_time:.2f}s) should be faster than sync ({sync_time:.2f}s)"
-        )
