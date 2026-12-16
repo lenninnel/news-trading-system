@@ -8,7 +8,7 @@ signal_events persistence.
         payload (CONFLICTING recorded from the signal, non-cluster paths
         → None).
     (c) SignalLogger writes / migrates the four cluster_* columns.
-    (d) run_combined end-to-end: a solo vote executes NOTHING and the
+    (d) analyse_ticker_async end-to-end: a solo vote executes NOTHING and the
         Combined signal_events row says why (rejected_min_agreement,
         1 vote, BUY, Momentum); a 2-vote cluster still trades and its
         row says 'passed'.
@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import logging
 from unittest.mock import MagicMock
+
+from _async_harness import add_async_feeds, drive_async
 
 import pytest
 
@@ -226,11 +228,11 @@ def test_signal_logger_migrates_existing_table(gate_db):
             "cluster_voters"} <= cols
 
 
-# ── (d) run_combined end-to-end ──────────────────────────────────────────
+# ── (d) analyse_ticker_async end-to-end ──────────────────────────────────────────
 
 
 def _integration_coord(monkeypatch, db, votes):
-    """run_combined harness: real db + real fusion + real SignalLogger,
+    """analyse_ticker_async harness: real db + real fusion + real SignalLogger,
     everything external mocked (pattern from test_signal_attribution)."""
     coord = _bare_coord(db)
     coord.signal_logger = SignalLogger(db)
@@ -246,6 +248,7 @@ def _integration_coord(monkeypatch, db, votes):
     coord.regime_agent = MagicMock()
     coord.regime_agent.run.return_value = {}
     coord.regime_detector = MagicMock()
+    add_async_feeds(coord)
 
     coord.run = MagicMock(return_value={
         "ticker": "NVDA", "signal": "BUY", "avg_score": 0.5,
@@ -285,11 +288,11 @@ def _integration_coord(monkeypatch, db, votes):
     return coord
 
 
-def test_run_combined_solo_vote_no_trade_but_logged(monkeypatch, gate_db):
+def test_pipeline_solo_vote_no_trade_but_logged(monkeypatch, gate_db):
     coord = _integration_coord(monkeypatch, gate_db, SOLO)
 
-    result = coord.run_combined(
-        "NVDA", verbose=False, account_balance=10_000.0,
+    result = drive_async(
+        coord, "NVDA", account_balance=10_000.0,
         execute=True, session="US_PRE",
     )
 
@@ -316,11 +319,11 @@ def test_run_combined_solo_vote_no_trade_but_logged(monkeypatch, gate_db):
     assert all(r["cluster_gate"] is None for r in strat)
 
 
-def test_run_combined_pair_trades_and_logs_passed(monkeypatch, gate_db):
+def test_pipeline_pair_trades_and_logs_passed(monkeypatch, gate_db):
     coord = _integration_coord(monkeypatch, gate_db, PAIR)
 
-    result = coord.run_combined(
-        "NVDA", verbose=False, account_balance=10_000.0,
+    result = drive_async(
+        coord, "NVDA", account_balance=10_000.0,
         execute=True, session="US_PRE",
     )
 
@@ -334,10 +337,10 @@ def test_run_combined_pair_trades_and_logs_passed(monkeypatch, gate_db):
     assert combined["cluster_voters"] == "Momentum,NewsCatalyst"
 
 
-def test_run_combined_conflicting_logged_from_signal(monkeypatch, gate_db):
+def test_pipeline_conflicting_logged_from_signal(monkeypatch, gate_db):
     coord = _integration_coord(monkeypatch, gate_db, SPLIT)
-    result = coord.run_combined(
-        "NVDA", verbose=False, account_balance=10_000.0,
+    result = drive_async(
+        coord, "NVDA", account_balance=10_000.0,
         execute=True, session="US_PRE",
     )
     assert result["combined_signal"] == "CONFLICTING"

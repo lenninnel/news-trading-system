@@ -62,7 +62,6 @@ python3 -m scheduler.daily_runner --now --watchlist AAPL,NVDA,TSLA
 python3 -m scheduler.daily_runner --now --workers 8
 python3 -m scheduler.daily_runner --now --balance 50000
 python3 -m scheduler.daily_runner --now --no-execute    # analyse only, no trades
-python3 -m scheduler.daily_runner --now --benchmark      # compare async vs sequential speed
 ```
 
 ---

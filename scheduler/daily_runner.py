@@ -21,9 +21,6 @@ Usage::
 
     # Run as daemon (4 scheduled runs/day, weekdays only)
     python -m scheduler.daily_runner --daemon
-
-    # Benchmark: sync vs async on 10 tickers
-    python -m scheduler.daily_runner --benchmark
 """
 
 from __future__ import annotations
@@ -226,50 +223,6 @@ async def run_batch(
     elapsed = time.monotonic() - t0
     success = sum(1 for r in results if r is not None)
 
-    return {
-        "results": results,
-        "elapsed_s": round(elapsed, 2),
-        "success_count": success,
-        "fail_count": len(tickers) - success,
-    }
-
-
-# ── Sync runner (for comparison) ──────────────────────────────────────
-
-def run_batch_sync(
-    tickers: list[str],
-    *,
-    account_balance: float,
-    execute: bool = False,
-) -> dict:
-    """
-    Analyse tickers sequentially (for benchmarking).
-
-    Returns:
-        dict with keys: results, elapsed_s, success_count, fail_count.
-    """
-    coordinator = Coordinator()
-    t0 = time.monotonic()
-    results = []
-    for i, ticker in enumerate(tickers, 1):
-        try:
-            r = coordinator.run_combined(
-                ticker,
-                verbose=False,
-                account_balance=account_balance,
-                execute=execute,
-            )
-            sig = r.get("combined_signal", "?")
-            conf = r.get("confidence", 0)
-            elapsed_tick = time.monotonic() - t0
-            print(f"[{i}/{len(tickers)}] {ticker} \u2713 {sig} ({conf:.0%}) — {elapsed_tick:.1f}s (sync)")
-            results.append(r)
-        except Exception as exc:
-            print(f"[{i}/{len(tickers)}] {ticker} x FAILED — {exc} (sync)")
-            results.append(None)
-
-    elapsed = time.monotonic() - t0
-    success = sum(1 for r in results if r is not None)
     return {
         "results": results,
         "elapsed_s": round(elapsed, 2),
@@ -1814,12 +1767,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Max concurrent tickers (default: 2).",
     )
     parser.add_argument(
-        "--benchmark",
-        action="store_true",
-        default=False,
-        help="Run sync vs async benchmark on 10 tickers.",
-    )
-    parser.add_argument(
         "--daemon",
         action="store_true",
         default=False,
@@ -1830,10 +1777,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
-
-    if args.benchmark:
-        _run_benchmark(balance_or_exit(args.balance)[0])
-        return
 
     if args.daemon:
         logging.basicConfig(
@@ -1875,38 +1818,6 @@ def main(argv: list[str] | None = None) -> None:
     print(f"\n{'=' * 50}")
     print(f"  Done: {batch['success_count']}/{len(tickers)} succeeded")
     print(f"  Time: {batch['elapsed_s']:.1f}s")
-    print(f"{'=' * 50}\n")
-
-
-def _run_benchmark(account_balance: float) -> None:
-    """Run sync vs async comparison on 10 tickers (analysis only)."""
-    tickers = DEFAULT_WATCHLIST[:10]
-
-    print(f"\nBenchmark: {len(tickers)} tickers")
-    print("=" * 50)
-
-    # Sync
-    print("\n--- Sync ---")
-    sync_result = run_batch_sync(
-        tickers, account_balance=account_balance, execute=False,
-    )
-    print(f"\nSync: {len(tickers)} tickers in {sync_result['elapsed_s']:.1f}s")
-
-    # Async
-    print("\n--- Async (5 workers) ---")
-    async_result = asyncio.run(
-        run_batch(
-            tickers, workers=5, account_balance=account_balance, execute=False,
-        )
-    )
-    print(f"\nAsync: {len(tickers)} tickers in {async_result['elapsed_s']:.1f}s")
-
-    # Comparison
-    speedup = sync_result["elapsed_s"] / async_result["elapsed_s"] if async_result["elapsed_s"] > 0 else 0
-    print(f"\n{'=' * 50}")
-    print(f"  Sync:    {sync_result['elapsed_s']:.1f}s")
-    print(f"  Async:   {async_result['elapsed_s']:.1f}s")
-    print(f"  Speedup: {speedup:.1f}x")
     print(f"{'=' * 50}\n")
 
 

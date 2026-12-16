@@ -1,4 +1,4 @@
-# NTS – Arbeitsplan nach dem Audit (Stand 2026-12-12)
+# NTS – Arbeitsplan nach dem Audit (Stand 2026-12-16)
 
 Rahmen: NTS läuft als Übungsfeld für Ausführung und Betrieb (Entscheidung nach dem Audit,
 Durchsicht abgeschlossen 2026-11-17). Kein Feilen an Signalen/Strategien, keine neue
@@ -8,6 +8,21 @@ Merge, nach Deploy Wirkung prüfen. Deploys außerhalb der US-Sitzung.
 Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrieb).
 
 ## Erledigt
+- C8c-1 Code-Reste: PR 18, gemergt 2026-12-12 (cbfd749). Entfernt: Railway-Zweige
+  (RAILWAY_*-Variablen, /data-Pfad in storage/database.py und api/main.py, Railway-URL in
+  mcp_server/server.py → localhost:8001), scripts/clean_ghost_trades.py samt Aufruf beim
+  Daemon-Start und in entrypoint.sh, die PortfolioManager-Berichte ohne Aufrufer,
+  RiskAgent.calculate_portfolio_var. IBKRTrader.is_market_open fragt jetzt den
+  NYSE-Kalender. Deployt 2026-12-12 07:40 UTC (VPS 156e481 → cbfd749, nts-trading,
+  nts-api, nts-mcp neu gestartet, API 200, Watchdog ohne Befund).
+- IB Gateway auf 10.50.1 + IBC 3.24.2 (2026-12-14, IBKR stellt 10.37 am 15.12. ein).
+  Gateway ab 10.48 braucht IBC ab 3.24.2; das erste Update nur des Gateways lief deshalb
+  ~17 Minuten in einer Neustart-Schleife (keine Positionen offen). Behoben mit
+  ~trading/ib-update-1050/update.sh (Rücksprung: rollback.sh daneben), Port 4002 offen.
+  Nächtliches Abmelden ~23:45 UTC und Rückkehr mit ibc-restart.timer 06:00 UTC ist normal.
+- A2 Master-Client bestätigt: RECON_MASTER_CLIENT_CONFIRMED=true in der VPS-.env seit
+  2026-12-14 (Freigabe Lenni), aktiv seit Neustart nts-trading 21:05 UTC. Abgleich
+  14.12. und 15.12.: 0 Abweichungen, executions_confirmed=1.
 - C8b alte Earnings-Sammler: PR 16, gemergt 2026-12-12 (156e481). Schlussverdikt der
   Q2-Quellen-Eval in docs/Q2_EARNINGS_SOURCE_VERDICT_2026-12-12.md (Termine: yfinance trifft am besten, ist
   aber zu 14,5 % veraltet; EPS: Finnhub am schnellsten, yfinance weicht am häufigsten ab;
@@ -60,8 +75,8 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
   Abgleich nach EOD am 09.12. gelaufen: Watchdog 10.12. „reconciliation: last run
   2026-12-09, 0 mismatch(es)“. Master-Client-ID 30 belegt: der Abgleich vom 11.12. lief
   als clientId 30 und hat die Ausführung von clientId 10 importiert (das Kriterium von
-  scripts/check_recon_master_client.py). Noch ausstehend: RECON_MASTER_CLIENT_CONFIRMED=true
-  in der VPS-.env setzen und nts-trading neu starten (Freigabe Lenni angefragt 2026-12-12).
+  scripts/check_recon_master_client.py). RECON_MASTER_CLIENT_CONFIRMED=true
+  seit 2026-12-14 gesetzt (siehe oben).
 - A3 Broker-Auszug (2026-12-03): IBKR-Flex-CSV in nts-research-bank
   snapshots/2026-12-03_ibkr-flex/ (NAV ab 03.06., Ausführungen 04.06.–25.11.). Abgleich:
   nur die 7 bekannten fehlenden Kaufzeilen (UFPI×4, CACI×2, TXRH×1), Depotwert ±0,2 %.
@@ -75,20 +90,18 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
 - Systemupdates + Reboot 2026-12-05; alte Branches in beiden Repos gelöscht
 
 ## In Arbeit
-- C8c-1 Code-Reste: PR 18 (2026-12-12). Entfernt: Railway-Zweige (RAILWAY_*-Variablen,
-  /data-Pfad in storage/database.py und api/main.py, Railway-URL in mcp_server/server.py
-  → localhost:8001), scripts/clean_ghost_trades.py samt Aufruf beim Daemon-Start und in
-  entrypoint.sh, die PortfolioManager-Berichte ohne Aufrufer (get_diversification_metrics,
-  get_correlation_matrix, check_risk_limits, rebalance_if_needed, capacity_summary) mit
-  ihrer CLI, RiskAgent.calculate_portfolio_var (VaR, nur Tests riefen sie auf).
-  IBKRTrader.is_market_open fragt jetzt den NYSE-Kalender. Handel bleibt nur mit
-  EXECUTE_TRADES=true erlaubt. Deploy: nts-trading neu starten (außerhalb der US-Sitzung).
+- C8c-2a main.py auf die Daemon-Pipeline: PR 19 (2026-12-16). Entscheidung Lenni
+  2026-12-16: main.py bleibt nutzbar, läuft aber über analyse_ticker_async (dieselbe
+  Pipeline wie die Daemon-Sitzungen) mit session_type „manual“: volle Analyse, kein
+  Forward-Signal für die nächste Sitzung. Entfernt: die synchrone Kopie
+  Coordinator.run_combined (~330 Zeilen), run_batch_sync und daily_runner --benchmark.
+  Tests für Cluster-Gate und Signal-Zuordnung laufen jetzt über die Async-Pipeline.
+  Deploy: nts-trading neu starten (außerhalb der US-Sitzung).
 
 ## Offen, in dieser Reihenfolge
 1. C8 Aufräumen in drei PRs (Entscheidung Lenni 2026-12-10; ungenutzte Skripte werden
-   gelöscht, nicht archiviert). C8a und C8b erledigt, C8c-1 siehe „In Arbeit“.
-   C8c-2 (eigener Deploy): coordinator.py (3.000 Zeilen) in Signal/Ausführung trennen,
-   Pipeline-Kopien auf eine (RiskAgent.run wird an drei Stellen aufgerufen).
+   gelöscht, nicht archiviert). C8a, C8b, C8c-1 erledigt, C8c-2a siehe „In Arbeit“.
+   C8c-2b (eigener Deploy): coordinator.py (~2.700 Zeilen) in Signal/Ausführung trennen.
    Kelly-Zweig: offen, braucht Lennis Entscheidung. Er ist kein toter Code, sondern die
    Größenberechnung, wenn ATR fehlt (historisches Half-Kelly aus signal_events, sonst
    Konfidenz-Kelly); ihn zu entfernen hieße, eine andere Rückfall-Regel festzulegen.
@@ -105,6 +118,11 @@ Engineering-Log: Notion „Dev Deploy & Engineering Log“ (unter NTS → Betrie
    Stand 2026-12-12: kein Prozess hält sie offen, Datei zuletzt geändert 29.03., die -shm
    wurde am 10.12. um 06:07 angefasst, kurz vor dem Neustart von nts-mcp/nts-api; der
    Verdacht liegt also bei einem der beiden beim Start. Prüfen, dann Datei löschen.
+   Weitere Nebenfunde (2026-12-12 bis 16): nts-api lauscht auf 0.0.0.0:8001 (von außen
+   nicht erreichbar, Firewall-Regel trotzdem prüfen oder auf 127.0.0.1 binden); das
+   Watchdog-Wartungsfenster für das Gateway beginnt 00:00 UTC, das Abmelden schon
+   ~23:45 UTC (Fenster vorziehen); alte Gateway-1037- und IBC-3.23-Verzeichnisse auf dem
+   VPS nach einigen ruhigen Tagen löschen (root, Lenni).
 2. B6 zweite Kursquelle: neu zuschneiden. Lenni hat kein IBKR-Marktdaten-Abo
    (2026-12-10), IBKR liefert also nur verzögerte Kurse. Seit B5 löst IBKR Stop und
    Take-Profit selbst aus; yfinance bestimmt nur noch das Nachziehen des Stops und die

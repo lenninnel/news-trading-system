@@ -4,7 +4,7 @@
    else the newest IBKR snapshot < 24 h, else abort; --balance only explicit.
 2. daily_runner --now is analysis-only unless --execute.
 3. account_balance is a required argument (Coordinator, run_batch,
-   run_batch_sync, RiskAgent.calculate_atr_stops).
+   RiskAgent.calculate_atr_stops).
 4. PortfolioManager without a balance refuses every new position.
 5. Telegram daily summary renders the IBKR portfolio value or "unavailable"
    (track.py, its only caller, removed in C8a 2026-12-11).
@@ -207,6 +207,7 @@ class TestMainCli:
     def _run(self, argv, balance=(271_095.71, "ibkr:NetLiquidation")):
         import main as main_mod
         coord = MagicMock()
+        coord.analyse_ticker_async = AsyncMock(return_value={})
         resolver = MagicMock(return_value=balance)
         with patch.object(sys, "argv", ["main.py", *argv]), \
              patch.object(main_mod, "validate_api_keys"), \
@@ -221,17 +222,20 @@ class TestMainCli:
     def test_combined_sizes_on_the_resolved_balance(self):
         coord, resolver = self._run(["AAPL"])
         resolver.assert_called_once_with(None)
-        kwargs = coord.run_combined.call_args.kwargs
+        kwargs = coord.analyse_ticker_async.call_args.kwargs
         assert kwargs["account_balance"] == 271_095.71
         assert kwargs["execute"] is False
+        # Manual CLI run: full pipeline, but no forward signal stored.
+        assert kwargs["session_type"] == "manual"
         coord._portfolio_manager.set_account_balance.assert_called_once_with(271_095.71)
 
     def test_explicit_balance(self):
         coord, resolver = self._run(["AAPL", "--balance", "25000", "--execute"],
                                     balance=(25_000.0, "--balance (explicit)"))
         resolver.assert_called_once_with(25_000.0)
-        assert coord.run_combined.call_args.kwargs["account_balance"] == 25_000.0
-        assert coord.run_combined.call_args.kwargs["execute"] is True
+        kwargs = coord.analyse_ticker_async.call_args.kwargs
+        assert kwargs["account_balance"] == 25_000.0
+        assert kwargs["execute"] is True
 
     def test_single_agent_modes_need_no_balance(self):
         coord, resolver = self._run(["AAPL", "--agent", "sentiment"])
@@ -250,7 +254,7 @@ class TestMainCli:
             with pytest.raises(SystemExit) as exc:
                 main_mod.main()
         assert exc.value.code == 2
-        coord.run_combined.assert_not_called()
+        coord.analyse_ticker_async.assert_not_called()
 
 
 # ── 3. required arguments ─────────────────────────────────────────────
@@ -263,17 +267,16 @@ def _required(func):
 
 class TestAccountBalanceIsRequired:
     @pytest.mark.parametrize("name", [
-        "run_combined", "analyse_ticker_async",
+        "analyse_ticker_async",
         "_run_pead_only_async", "_execute_forward_signals_async",
     ])
     def test_coordinator_methods(self, name):
         from orchestrator.coordinator import Coordinator
         assert _required(getattr(Coordinator, name))
 
-    def test_run_batch_and_run_batch_sync(self):
-        from scheduler.daily_runner import run_batch, run_batch_sync
+    def test_run_batch(self):
+        from scheduler.daily_runner import run_batch
         assert _required(run_batch)
-        assert _required(run_batch_sync)
 
     def test_run_batch_without_balance_is_a_type_error(self):
         from scheduler.daily_runner import run_batch
